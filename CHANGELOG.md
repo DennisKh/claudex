@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.1](https://github.com/DennisKh/claudex/compare/v0.12.0...v0.12.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **deps:** bump opentelemetry_api from 1.5.0 to 1.5.1 ([#153](https://github.com/DennisKh/claudex/issues/153)) ([db99930](https://github.com/DennisKh/claudex/commit/db999305a480ea573e0d85bbdbfc7b6ba92a7202))
+* **deps:** bump telemetry from 1.4.2 to 1.4.3 ([#151](https://github.com/DennisKh/claudex/issues/151)) ([bde851a](https://github.com/DennisKh/claudex/commit/bde851a4ef842b7547dcb52e6574f666855a4aa7))
+* **schema:** require every struct field, letting a nil-able one take null ([#149](https://github.com/DennisKh/claudex/issues/149)) ([0dbbbea](https://github.com/DennisKh/claudex/commit/0dbbbead7aabf81d4c95f9bdfb88ff9c0f3205ac))
+
 ## [0.12.0](https://github.com/DennisKh/claudex/compare/v0.11.1...v0.12.0) (2026-11-09)
 
 
