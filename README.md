@@ -254,7 +254,7 @@ Claude sees the reason and can try something else; [Deciding whether a call runs
 
 Claudex.Message.text(turn.message)  # the final reply
 turn.messages                       # the whole conversation
-turn.stop                           # :completed | :truncated | :refusal | :max_turns | :cancelled
+turn.stop                           # :completed | :truncated | :refusal | :max_turns | :cancelled | :timeout
 ```
 
 The params map is the one `Claudex.Messages.create/2` takes, so `system:` and everything else in [API parameters](#api-parameters) goes in it; the runner's own options (`:max_turns`, `:before_call`, `:on_event`) go in a keyword list after it.
@@ -372,6 +372,23 @@ def handle_info({:reply, _stale, _event}, socket), do: {:noreply, socket}
 ```
 
 The conversation ends with the task, so `:before_call` fits a decision the user makes now. One that arrives in a later request needs storing, and the loop re-entered from there.
+
+### Async tools
+
+An async tool is one whose calls Claude doesn't wait for. A slow call is answered straight away with a `running` result, and its real result follows in a later message, when the call finishes. Meanwhile Claude keeps working: it can call other tools, tell the user what's happening, and answer the user's next message.
+
+They suit a tool whose calls take minutes, such as one that starts a job on another system and waits for it to finish. With an ordinary tool, Claude gets nothing until the slow call returns, not even the results of quicker tools it called at the same time. A tool that returns in seconds is simpler left ordinary, since a result sent later costs another request.
+
+The runner gives each call a few seconds to finish, and only a call still running after that goes async:
+
+```elixir
+@doc "Exports a customer's orders to a CSV file and returns its URL. An export takes minutes."
+@tool %{async: true}
+@spec export_orders(String.t()) :: String.t()
+def export_orders(customer_id), do: MyApp.Exports.run(customer_id)
+```
+
+These are the API's [async tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/async-tools), on the models that have them. The runner declares the `wait` tool Claude calls while it has nothing else to do, answers it, and ends any call still running when a run stops, so the history of the run's last turn, with a halted turn's `tool_results`, can be sent again. "Async tools" in `Claudex.ToolRunner` has the details and the options.
 
 ### Tools the API runs
 
