@@ -1,11 +1,8 @@
 defmodule Claudex.ToolRunner.Async do
   @moduledoc false
 
-  # The calls of a run that went async: each runs in a task, is answered
-  # "running" once its grace period passes, and sends its outcome as a late
-  # result when the task finishes. `running` maps a call's id to its task and
-  # `Claudex.ContentBlock.ToolUse`. The wording of the results follows the
-  # async tools docs: https://platform.claude.com/docs/en/agents-and-tools/tool-use/make-tool-calls-async
+  # The wording of the results follows the async tools docs:
+  # https://platform.claude.com/docs/en/agents-and-tools/tool-use/make-tool-calls-async
   #
   # The tasks run under a supervisor of the run's own rather than linked to
   # the process driving it, so a task that dies is a failed call, and a caller
@@ -63,9 +60,10 @@ defmodule Claudex.ToolRunner.Async do
   end
 
   @doc """
-  Gives the calls started for one reply up to `timeout` milliseconds, all
-  together. Returns the result of each call by its id, finished or `running`,
-  and the calls left running.
+  Waits up to `timeout` milliseconds for the calls one reply started. The
+  timeout covers all of them at once, not each call in turn. Returns each
+  call's result by its id, which is a `running` result for a call that hasn't
+  finished, and the calls still running.
   """
   @spec settle([{ToolUse.t(), Task.t()}], timeout()) :: {%{String.t() => map()}, running()}
   def settle([], _timeout), do: {%{}, %{}}
@@ -89,9 +87,10 @@ defmodule Claudex.ToolRunner.Async do
   end
 
   @doc """
-  Blocks until a running call finishes, `timeout` milliseconds pass, or a
-  cancel tagged `cancel_ref` arrives, then takes every call that has finished
-  by then. A cancel is put back for the loop to see.
+  Waits in the calling process, the one driving the run, until a running call
+  finishes, `timeout` milliseconds pass, or a cancel tagged `cancel_ref`
+  arrives. Then takes the result of every call that has finished by then. A
+  cancel is put back in the mailbox for the run's loop to see.
   """
   @spec await(running(), timeout(), reference()) ::
           {:results, [map()], running()} | {:timeout, running()} | {:cancelled, running()}
@@ -252,7 +251,6 @@ defmodule Claudex.ToolRunner.Async do
     {:results, [result | more], running}
   end
 
-  # A process that died, by a kill or a link, left no result of its own.
   defp exited(tool_use, reason, outcome) do
     Tool.result(tool_use, "The tool's process exited: #{inspect(reason)}", outcome)
   end
