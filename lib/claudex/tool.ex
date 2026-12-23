@@ -89,6 +89,9 @@ defmodule Claudex.Tool do
   Pass a map instead of `true` for options:
 
     * `:args` - a description per argument, merged into the inferred schema
+    * `:async` - lets `Claudex.ToolRunner` answer a slow call at once and
+      send its outcome later, so Claude keeps working meanwhile. See
+      "Async tools" there. Nothing in the definition sent to the API changes
     * `:strict` - sets `strict: true` on the tool definition. Strict mode
       takes the same schema subset as `Claudex.OutputFormat`, so an inferred
       schema is fitted to it the same way: the `minimum` a
@@ -241,7 +244,7 @@ defmodule Claudex.Tool do
     :eager_input_streaming,
     :input_examples
   ]
-  @tool_opts [:args, :args_schema, :strict | @definition_fields]
+  @tool_opts [:args, :args_schema, :async, :strict | @definition_fields]
   @strict_unexpressible "A strict tool needs a concrete type for every argument, and `any()`, " <>
                           "`term()` and a struct that refers to itself have none. Give it one, " <>
                           "or pass args_schema: in the @tool options to describe it explicitly"
@@ -249,6 +252,7 @@ defmodule Claudex.Tool do
   defmacro __using__(_opts) do
     quote do
       Module.register_attribute(__MODULE__, :registered_tools, accumulate: true)
+      Module.register_attribute(__MODULE__, :async_tools, accumulate: true)
       Module.register_attribute(__MODULE__, :tool_dispatch_entries, accumulate: true)
 
       @on_definition {Claudex.Tool, :__on_definition__}
@@ -292,6 +296,10 @@ defmodule Claudex.Tool do
       @doc false
       @spec __tools__() :: [map()]
       def __tools__, do: unquote(tools)
+
+      @doc false
+      @spec __async_tools__() :: [String.t()]
+      def __async_tools__, do: unquote(Module.get_attribute(env.module, :async_tools))
 
       @doc false
       @spec __call_tool__(String.t(), map()) :: {:ok, term()} | {:error, CallError.t()}
@@ -364,6 +372,16 @@ defmodule Claudex.Tool do
   `:is_error` in `opts` marks the result as a failure Claude should react to
   rather than an answer, and defaults to `false`.
 
+  `:status` takes the place of `:is_error` for an
+  [async tool call](https://platform.claude.com/docs/en/agents-and-tools/tool-use/async-tools):
+  `"running"` keeps the call open for later results, and `"completed"` or
+  `"failed"` ends it. The API refuses a result that sets both, so this raises
+  `ArgumentError` for both. `Claudex.ToolRunner` sends these for an
+  `async: true` tool.
+
+      iex> Claudex.Tool.result("toolu_1", "Started job 12.", status: "running")
+      %{type: "tool_result", tool_use_id: "toolu_1", content: "Started job 12.", status: "running"}
+
       iex> Claudex.Tool.result("toolu_1", "18")
       %{type: "tool_result", tool_use_id: "toolu_1", content: "18", is_error: false}
 
@@ -397,12 +415,8 @@ defmodule Claudex.Tool do
   end
 
   def result(tool_use_id, content, opts) do
-    %{
-      type: "tool_result",
-      tool_use_id: tool_use_id,
-      content: content_param(content),
-      is_error: Keyword.get(opts, :is_error, false)
-    }
+    %{type: "tool_result", tool_use_id: tool_use_id, content: content_param(content)}
+    |> put_outcome(Keyword.get(opts, :status), Keyword.get(opts, :is_error))
   end
 
   @doc """
@@ -474,6 +488,30 @@ defmodule Claudex.Tool do
         into: %{},
         do: {tool.name, module}
   end
+
+  @doc false
+  @spec async_tool_names(module() | [module() | map()] | nil) :: MapSet.t(String.t())
+  def async_tool_names(nil), do: MapSet.new()
+
+  def async_tool_names(module) when is_atom(module), do: async_tool_names([module])
+
+  def async_tool_names(modules_or_tools) when is_list(modules_or_tools) do
+    for module <- modules_or_tools,
+        is_atom(module),
+        Code.ensure_loaded?(module) and function_exported?(module, :__async_tools__, 0),
+        name <- module.__async_tools__(),
+        into: MapSet.new(),
+        do: name
+  end
+
+  defp put_outcome(_result, status, is_error) when not is_nil(status) and not is_nil(is_error) do
+    raise ArgumentError,
+          "a tool_result takes a status or is_error, not both: status and is_error can't be " <>
+            "sent together"
+  end
+
+  defp put_outcome(result, nil, is_error), do: Map.put(result, :is_error, is_error || false)
+  defp put_outcome(result, status, nil), do: Map.put(result, :status, status)
 
   defp outcome({:ok, _value}), do: :ok
   defp outcome({:error, %CallError{type: :tool_refused}}), do: :refused
@@ -550,6 +588,8 @@ defmodule Claudex.Tool do
     tool = Map.merge(tool, Map.take(opts, @definition_fields))
 
     Module.put_attribute(module, :registered_tools, tool)
+
+    if Map.get(opts, :async, false), do: Module.put_attribute(module, :async_tools, tool.name)
 
     Module.put_attribute(module, :tool_dispatch_entries, %{
       name: tool.name,
@@ -633,7 +673,7 @@ defmodule Claudex.Tool do
   defp normalize_opts(true), do: %{}
 
   defp normalize_opts(opts) when is_map(opts) do
-    opts |> check_known_opts!() |> check_strict!() |> check_args!()
+    opts |> check_known_opts!() |> check_strict!() |> check_async!() |> check_args!()
   end
 
   defp normalize_opts(other) do
@@ -662,6 +702,15 @@ defmodule Claudex.Tool do
   end
 
   defp check_strict!(opts), do: opts
+
+  defp check_async!(%{async: async} = opts) when is_boolean(async), do: opts
+
+  defp check_async!(%{async: async}) do
+    raise SchemaError,
+      message: "`@tool` option :async must be true or false, got: #{inspect(async)}"
+  end
+
+  defp check_async!(opts), do: opts
 
   defp check_args!(%{args: args} = opts) when is_list(args) do
     if Keyword.keyword?(args) and Enum.all?(args, fn {_name, text} -> is_binary(text) end) do

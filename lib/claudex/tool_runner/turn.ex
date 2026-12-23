@@ -24,6 +24,10 @@ defmodule Claudex.ToolRunner.Turn do
   is often nil while `container` still holds the one its run is in. Passing it
   back as `:container` resumes the run there, on the same skill versions.
 
+  `running` lists the ids of the calls to async tools still running after this
+  turn, as "Async tools" in `Claudex.ToolRunner` describes. It is empty on the
+  final turn, since a run that stops ends its calls.
+
   `stop` is nil while the conversation is still going, and says why it ended on
   the final turn:
 
@@ -36,6 +40,12 @@ defmodule Claudex.ToolRunner.Turn do
     * `:unknown` - the reply ended with a `stop_reason` this version doesn't
       know. Any tool calls it asked for were not run. `message.stop_reason`
       has the reason as the API sent it.
+    * `:timeout` - Claude ended its turn while calls to async tools were
+      running, and none finished within the runner's `:async` option's
+      `:timeout`. This
+      last turn makes no request: its `message` is empty, with no usage, and
+      `messages` ends the calls. A run cancelled while it waits ends the same
+      way, with `:cancelled`.
     * `:max_turns` - the runner's turn limit ran out. Whatever this turn
       produced is in `messages`, tool results included, so the conversation can
       be picked up again by passing that history back.
@@ -56,11 +66,27 @@ defmodule Claudex.ToolRunner.Turn do
   alias Claudex.ContentBlock.ToolUse
   alias Claudex.Message
 
-  defstruct [:message, :index, :stop, :container, tool_uses: [], tool_results: [], messages: []]
+  defstruct [
+    :message,
+    :index,
+    :stop,
+    :container,
+    tool_uses: [],
+    tool_results: [],
+    messages: [],
+    running: []
+  ]
 
   @typedoc "Why a conversation ended. Any other atom is one a `:before_call` halt named."
   @type stop ::
-          :completed | :refusal | :truncated | :unknown | :max_turns | :cancelled | atom()
+          :completed
+          | :refusal
+          | :truncated
+          | :unknown
+          | :max_turns
+          | :cancelled
+          | :timeout
+          | atom()
 
   @type t :: %__MODULE__{
           message: Message.t(),
@@ -69,7 +95,8 @@ defmodule Claudex.ToolRunner.Turn do
           tool_uses: [ToolUse.t()],
           tool_results: [map()],
           messages: [map()],
-          container: String.t() | map() | nil
+          container: String.t() | map() | nil,
+          running: [String.t()]
         }
 
   @doc "Whether Claude asked to run anything this turn."

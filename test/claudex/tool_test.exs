@@ -249,6 +249,27 @@ defmodule Claudex.ToolTest do
       end
     end
 
+    test "async: true marks the tool async and stays off its definition" do
+      [{module, _bytecode}] = define("%{async: true}")
+      [tool] = module.__tools__()
+
+      refute Map.has_key?(tool, :async)
+      assert Claudex.Tool.async_tool_names(module) == MapSet.new(["a"])
+      assert Claudex.Tool.async_tool_names([module, %{name: "web_search"}]) == MapSet.new(["a"])
+    end
+
+    test "a tool without async: true isn't async" do
+      [{module, _bytecode}] = define("true")
+
+      assert Claudex.Tool.async_tool_names(module) == MapSet.new()
+    end
+
+    test "async takes only true or false" do
+      assert_raise Claudex.Tool.SchemaError, ~r/:async must be true or false/, fn ->
+        define(~s(%{async: "yes"}))
+      end
+    end
+
     test "the API's own tool-definition fields go onto the definition as given" do
       fields = %{
         allowed_callers: ["code_execution_20260521"],
@@ -720,6 +741,23 @@ defmodule Claudex.ToolTest do
              content: "boom",
              is_error: true
            }
+  end
+
+  test "result/3 with a status sends it in place of is_error" do
+    assert Claudex.Tool.result("toolu_1", "Started job 12.", status: "running") == %{
+             type: "tool_result",
+             tool_use_id: "toolu_1",
+             content: "Started job 12.",
+             status: "running"
+           }
+
+    assert %{status: "failed"} = Claudex.Tool.result("toolu_1", "stopped", status: "failed")
+  end
+
+  test "result/3 refuses a status together with is_error, as the API does" do
+    assert_raise ArgumentError, ~r/status and is_error/, fn ->
+      Claudex.Tool.result("toolu_1", "x", status: "failed", is_error: true)
+    end
   end
 
   defmodule GuardedTools do
