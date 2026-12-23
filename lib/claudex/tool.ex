@@ -490,12 +490,12 @@ defmodule Claudex.Tool do
   end
 
   @doc false
-  @spec async_names(module() | [module() | map()] | nil) :: MapSet.t(String.t())
-  def async_names(nil), do: MapSet.new()
+  @spec async_tool_names(module() | [module() | map()] | nil) :: MapSet.t(String.t())
+  def async_tool_names(nil), do: MapSet.new()
 
-  def async_names(module) when is_atom(module), do: async_names([module])
+  def async_tool_names(module) when is_atom(module), do: async_tool_names([module])
 
-  def async_names(modules_or_tools) when is_list(modules_or_tools) do
+  def async_tool_names(modules_or_tools) when is_list(modules_or_tools) do
     for module <- modules_or_tools,
         is_atom(module),
         Code.ensure_loaded?(module) and function_exported?(module, :__async_tools__, 0),

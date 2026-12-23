@@ -489,7 +489,7 @@ defmodule Claudex.ToolRunner do
     params = Map.new(params)
     reject_compaction!(params)
     registry = Tool.registry(params[:tools])
-    async = Tool.async_names(params[:tools])
+    async = Tool.async_tool_names(params[:tools])
     async_options = async_options!(opts)
 
     config = %{

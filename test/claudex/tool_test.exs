@@ -254,14 +254,14 @@ defmodule Claudex.ToolTest do
       [tool] = module.__tools__()
 
       refute Map.has_key?(tool, :async)
-      assert Claudex.Tool.async_names(module) == MapSet.new(["a"])
-      assert Claudex.Tool.async_names([module, %{name: "web_search"}]) == MapSet.new(["a"])
+      assert Claudex.Tool.async_tool_names(module) == MapSet.new(["a"])
+      assert Claudex.Tool.async_tool_names([module, %{name: "web_search"}]) == MapSet.new(["a"])
     end
 
     test "a tool without async: true isn't async" do
       [{module, _bytecode}] = define("true")
 
-      assert Claudex.Tool.async_names(module) == MapSet.new()
+      assert Claudex.Tool.async_tool_names(module) == MapSet.new()
     end
 
     test "async takes only true or false" do
