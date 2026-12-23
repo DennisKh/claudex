@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/DennisKh/claudex/compare/v0.12.1...v0.13.0) (2026-12-23)
+
+
+### Features
+
+* **tool_runner:** run async tools ([#157](https://github.com/DennisKh/claudex/issues/157)) ([cb6ccb9](https://github.com/DennisKh/claudex/commit/cb6ccb918a5b518d9e1e586d7792d8f153b63439))
+
 ## [0.12.1](https://github.com/DennisKh/claudex/compare/v0.12.0...v0.12.1) (2026-12-06)
 
 
