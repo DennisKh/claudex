@@ -1,6 +1,11 @@
 defmodule Claudex.ToolRunner do
   @default_max_turns 20
-  @async_defaults [grace_period: 5_000, max_wait_seconds: 600, timeout: :timer.minutes(30)]
+  @async_defaults [
+    grace_period: 5_000,
+    max_wait_seconds: 600,
+    timeout: :timer.minutes(30),
+    progress_interval: 10_000
+  ]
   @failure_text_max 4096
 
   @result_blocks [
@@ -175,6 +180,10 @@ defmodule Claudex.ToolRunner do
   no request: its `message` is empty, with no usage, `messages` ends the
   calls, and `stop` is `:timeout` or `:cancelled`.
 
+  A call can report on its work while it runs with
+  `Claudex.Tool.send_progress/1`, which the runner sends as `running` late
+  results.
+
   Whenever a run ends calls still running, one that has finished by then
   keeps its real result, and only the rest are stopped.
 
@@ -202,7 +211,9 @@ defmodule Claudex.ToolRunner do
     * `:max_turns` - how many turns the conversation may take before giving
       up, defaulting to #{@default_max_turns}. Tool rounds and resumed pauses
       both count, and so does the resumed turn of a run given `:tool_results`,
-      though it makes no request. The last turn then carries `stop: :max_turns`.
+      though it makes no request. A turn whose request only delivers progress
+      from async tools doesn't count. The last turn then carries
+      `stop: :max_turns`.
     * `:before_call` - a function run on each `Claudex.ContentBlock.ToolUse`
       before the tool does, returning `:ok`, `{:deny, reason}` or
       `{:halt, stop}`. A call whose input didn't parse is answered as an
@@ -226,6 +237,11 @@ defmodule Claudex.ToolRunner do
         after Claude ends its turn with calls running. Past it, the calls are
         ended and the run stops with `:timeout`. Defaults to
         #{@async_defaults[:timeout]}, 30 minutes.
+      * `:progress_interval` - how long, in milliseconds, a wait of the
+        runner's lasts at least before progress ends it, so progress costs a
+        request at most that often, however many calls send it. Progress that
+        arrives sooner goes out once the interval passes, or with a request
+        that happens anyway. Defaults to #{@async_defaults[:progress_interval]}.
     * `:session` - names the conversation for tracing, as `session.id` on its
       span. Without one the trace stands alone, which is right for a conversation
       that belongs to nothing larger. See `Claudex.Tracing`.
@@ -380,6 +396,7 @@ defmodule Claudex.ToolRunner do
           {:grace_period, non_neg_integer()}
           | {:max_wait_seconds, 1..86_400}
           | {:timeout, timeout()}
+          | {:progress_interval, non_neg_integer()}
 
   @typedoc """
   An option for `run/3` and `stream!/3`: any `t:option/0`, plus the reference
@@ -516,7 +533,9 @@ defmodule Claudex.ToolRunner do
       grace_period: async_options[:grace_period],
       max_wait_seconds: async_options[:max_wait_seconds],
       async_timeout: async_options[:timeout],
+      progress_interval: async_options[:progress_interval],
       max_turns: Keyword.get(opts, :max_turns, @default_max_turns),
+      progress_rounds: 0,
       before_call: Keyword.get(opts, :before_call),
       on_event: Keyword.get(opts, :on_event, &ignore/1),
       cancel_ref: Keyword.get_lazy(opts, :cancel_ref, &make_ref/0),
@@ -795,8 +814,17 @@ defmodule Claudex.ToolRunner do
   end
 
   defp next_turn(config, {:await, turn, running}) do
-    case Async.await(running, config.async_timeout, config.cancel_ref) do
+    sendable = Async.sendable(turn.messages, running)
+
+    case Async.await(
+           running,
+           config.async_timeout,
+           config.cancel_ref,
+           sendable,
+           config.progress_interval
+         ) do
       {:results, late, running} ->
+        config = if progress_only?(late), do: progress_round(config), else: config
         state = {Async.place(turn.messages, late), turn.index + 1, running}
         config |> take_turn(state) |> continue(config, turn.index + 1)
 
@@ -817,6 +845,9 @@ defmodule Claudex.ToolRunner do
 
   defp continue({:cancelled, history, running}, config, index),
     do: cancelled_after(config, index, history, running)
+
+  defp continue({turn, {:progress_round, next}}, config, index),
+    do: continue({turn, next}, progress_round(config), index)
 
   defp continue({turn, next}, config, _index) do
     config = in_container(config, turn.message)
@@ -940,7 +971,7 @@ defmodule Claudex.ToolRunner do
   defp hand_over(config, turn, running) do
     cond do
       take_cancel(config) -> finish(%{turn | stop: :cancelled}, running)
-      turn.index >= config.max_turns -> finish(%{turn | stop: :max_turns}, running)
+      out_of_turns?(config, turn.index) -> finish(%{turn | stop: :max_turns}, running)
       true -> {%{turn | running: running_ids(running)}, {:await, turn, running}}
     end
   end
@@ -957,9 +988,8 @@ defmodule Claudex.ToolRunner do
 
   defp end_running(messages, running) do
     {late, left} = Async.ready(running)
-    Async.shutdown(left)
 
-    Async.place(messages, late ++ Enum.map(running_ids(left), &Async.stopped_result/1))
+    Async.place(messages, late ++ Async.end_calls(left))
   end
 
   defp running_ids(running), do: running |> Map.keys() |> Enum.sort()
@@ -1080,16 +1110,16 @@ defmodule Claudex.ToolRunner do
       Enum.find_value(outcomes, fn outcome -> match?({:wait, _}, outcome) && elem(outcome, 1) end)
 
     {late, running, seconds, cancelled} =
-      if turn.index < config.max_turns and holdable?(outcomes, turn.message, running),
-        do: hold(config, wait, running),
-        else: answer_now(running)
+      if not out_of_turns?(config, turn.index) and holdable?(outcomes, turn.message, running),
+        do: hold(config, turn, wait, running),
+        else: answer_now(turn, running)
 
     running = Map.merge(running, started)
 
     results =
       Enum.map(outcomes, fn
         {:result, result} -> result
-        {:started, {tool_use, _task}} -> Map.fetch!(first, tool_use.id)
+        {:started, {tool_use, _call}} -> Map.fetch!(first, tool_use.id)
         {:wait, tool_use} -> Async.wait_answer(tool_use, late ++ cancelled, running, seconds)
       end)
 
@@ -1101,9 +1131,11 @@ defmodule Claudex.ToolRunner do
         messages: Message.append(turn.messages, Message.tool_results(sent))
     }
 
-    if cancelled == [],
-      do: advance(config, turn, running),
-      else: finish(%{turn | stop: :cancelled}, running)
+    cond do
+      cancelled != [] -> finish(%{turn | stop: :cancelled}, running)
+      progress_only?(late) -> progress_round(config, turn, running)
+      true -> advance(config, turn, running)
+    end
   end
 
   # The async tools docs hold a wait only when it's the reply's one call and a
@@ -1123,23 +1155,25 @@ defmodule Claudex.ToolRunner do
     end)
   end
 
-  defp answer_now(running) do
-    {late, running} = Async.ready(running)
+  defp answer_now(turn, running) do
+    {late, running} = Async.collect(running, Async.sendable(turn.messages, running))
 
     {late, running, 0, []}
   end
 
-  defp hold(config, wait, running) do
+  defp hold(config, turn, wait, running) do
     started_at = System.monotonic_time(:millisecond)
     timeout = Async.hold_timeout(wait, config.max_wait_seconds)
     held = fn -> div(System.monotonic_time(:millisecond) - started_at, 1000) end
+    sendable = Async.sendable(turn.messages, running)
 
-    case Async.await(running, timeout, config.cancel_ref) do
+    case Async.await(running, timeout, config.cancel_ref, sendable, config.progress_interval) do
       {:results, late, running} ->
         {late, running, held.(), []}
 
       {:timeout, running} ->
-        {[], running, held.(), []}
+        {late, running} = Async.collect(running, sendable)
+        {late, running, held.(), []}
 
       {:cancelled, running} ->
         take_cancel(config)
@@ -1151,20 +1185,17 @@ defmodule Claudex.ToolRunner do
   # that finish in it are answered as they would have been.
   defp halted_turn(config, turn, stop, outcomes, running, carried) do
     {late, left} = Async.ready(running)
-    Async.shutdown(left)
+    stopped = late ++ Async.end_calls(left)
     {first, unfinished} = Async.settle(started(outcomes), config.grace_period)
-    Async.shutdown(unfinished)
-    stopped = late ++ Enum.map(running_ids(left), &Async.stopped_result/1)
+    ended = Map.new(Async.end_calls(unfinished), &{&1.tool_use_id, &1})
 
     results =
       Enum.map(outcomes, fn
         {:result, result} ->
           result
 
-        {:started, {tool_use, _task}} ->
-          if Map.has_key?(unfinished, tool_use.id),
-            do: Async.stopped_result(tool_use.id),
-            else: Map.fetch!(first, tool_use.id)
+        {:started, {tool_use, _call}} ->
+          Map.get_lazy(ended, tool_use.id, fn -> Map.fetch!(first, tool_use.id) end)
 
         {:wait, tool_use} ->
           Async.wait_answer(tool_use, stopped, %{}, 0)
@@ -1212,7 +1243,7 @@ defmodule Claudex.ToolRunner do
   end
 
   defp outcome_id({:result, result}), do: field(result, :tool_use_id)
-  defp outcome_id({:started, {tool_use, _task}}), do: tool_use.id
+  defp outcome_id({:started, {tool_use, _call}}), do: tool_use.id
   defp outcome_id({:pending, tool_use, _build_result}), do: tool_use.id
   defp outcome_id({:wait, tool_use}), do: tool_use.id
 
@@ -1234,10 +1265,27 @@ defmodule Claudex.ToolRunner do
   defp advance(config, %Turn{index: index, messages: messages} = turn, running) do
     cond do
       take_cancel(config) -> finish(%{turn | stop: :cancelled}, running)
-      index >= config.max_turns -> finish(%{turn | stop: :max_turns}, running)
+      out_of_turns?(config, index) -> finish(%{turn | stop: :max_turns}, running)
       true -> {%{turn | running: running_ids(running)}, {messages, index + 1, running}}
     end
   end
+
+  # A request that only delivers progress isn't Claude asking for more, so the
+  # turn it makes doesn't count toward :max_turns.
+  defp progress_round(config, %Turn{index: index, messages: messages} = turn, running) do
+    if take_cancel(config),
+      do: finish(%{turn | stop: :cancelled}, running),
+      else:
+        {%{turn | running: running_ids(running)},
+         {:progress_round, {messages, index + 1, running}}}
+  end
+
+  defp progress_round(config), do: %{config | progress_rounds: config.progress_rounds + 1}
+
+  defp progress_only?([_late | _rest] = late), do: Enum.all?(late, &(&1[:status] == "running"))
+  defp progress_only?([]), do: false
+
+  defp out_of_turns?(config, index), do: index - config.progress_rounds >= config.max_turns
 
   defp take_cancel(%{cancel_ref: ref, forwarded: forwarded}) do
     receive do

@@ -8,6 +8,10 @@ defmodule Claudex.ToolRunner.Async do
   # the process driving it, so a task that dies is a failed call, and a caller
   # trapping exits gets no :EXIT message from one. The supervisor is linked,
   # so the tasks still go when that process does.
+  #
+  # A call's progress goes to the process driving the run, tagged with a ref of
+  # the call's own. A call's process is dead by the time it is closed, so
+  # draining its tag then leaves none of its progress in the caller's mailbox.
 
   alias Claudex.ContentBlock.ToolUse
   alias Claudex.{Message, Tool, Tracing}
@@ -15,7 +19,17 @@ defmodule Claudex.ToolRunner.Async do
   @wait_type "wait_20261101"
   @stopped_text "This tool call was stopped before it finished. Its outcome is unknown."
 
-  @type running :: %{String.t() => %{task: Task.t(), tool_use: ToolUse.t()}}
+  @progress_key {__MODULE__, :progress}
+
+  @type call :: %{task: Task.t(), tag: reference()}
+  @type running :: %{
+          String.t() => %{
+            task: Task.t(),
+            tag: reference(),
+            tool_use: ToolUse.t(),
+            output: [String.t()]
+          }
+        }
 
   @doc "The `wait` tool's entry in `tools`."
   @spec wait_tool(pos_integer()) :: map()
@@ -44,19 +58,35 @@ defmodule Claudex.ToolRunner.Async do
 
   @doc """
   Starts `build_result`, which returns the call's `tool_result`, in a task
-  under `supervisor` that carries the caller's tracing context.
+  under `supervisor` that carries the caller's tracing context and sends its
+  progress to the caller.
   """
-  @spec start(pid(), ToolUse.t(), (-> map())) :: {ToolUse.t(), Task.t()}
+  @spec start(pid(), ToolUse.t(), (-> map())) :: {ToolUse.t(), call()}
   def start(supervisor, tool_use, build_result) do
     context = Tracing.context()
+    caller = self()
+    tag = make_ref()
 
     task =
       Task.Supervisor.async_nolink(supervisor, fn ->
         Tracing.attach(context)
+        Process.put(@progress_key, {caller, tag})
         build_result.()
       end)
 
-    {tool_use, task}
+    {tool_use, %{task: task, tag: tag}}
+  end
+
+  @doc "Sends `text` as progress of the async call running in this process, if any."
+  @spec send_progress(String.t()) :: :ok
+  def send_progress(text) do
+    case {Process.get(@progress_key), String.trim(text)} do
+      {nil, _text} -> :ok
+      {_progress_to, ""} -> :ok
+      {{pid, tag}, _text} -> send(pid, {:claudex_progress, tag, readable(text)})
+    end
+
+    :ok
   end
 
   @doc """
@@ -65,53 +95,63 @@ defmodule Claudex.ToolRunner.Async do
   call's result by its id, which is a `running` result for a call that hasn't
   finished, and the calls still running.
   """
-  @spec settle([{ToolUse.t(), Task.t()}], timeout()) :: {%{String.t() => map()}, running()}
+  @spec settle([{ToolUse.t(), call()}], timeout()) :: {%{String.t() => map()}, running()}
   def settle([], _timeout), do: {%{}, %{}}
 
   def settle(started, timeout) do
-    outcomes = Task.yield_many(Enum.map(started, &elem(&1, 1)), timeout)
+    outcomes = Task.yield_many(Enum.map(started, fn {_tool_use, call} -> call.task end), timeout)
 
     started
     |> Enum.zip(outcomes)
     |> Enum.reduce({%{}, %{}}, fn
-      {{tool_use, _task}, {_task_again, {:ok, result}}}, {results, running} ->
-        {Map.put(results, tool_use.id, result), running}
+      {{tool_use, call}, {_task, {:ok, result}}}, {results, running} ->
+        {Map.put(results, tool_use.id, with_output(result, take(call.tag))), running}
 
-      {{tool_use, _task}, {_task_again, {:exit, reason}}}, {results, running} ->
-        {Map.put(results, tool_use.id, exited(tool_use, reason, is_error: true)), running}
+      {{tool_use, call}, {_task, {:exit, reason}}}, {results, running} ->
+        result = exited(tool_use, reason, is_error: true)
+        {Map.put(results, tool_use.id, with_output(result, take(call.tag))), running}
 
-      {{tool_use, task}, {_task_again, nil}}, {results, running} ->
+      {{tool_use, call}, {_task, nil}}, {results, running} ->
+        entry = %{
+          task: call.task,
+          tag: call.tag,
+          tool_use: tool_use,
+          output: take(call.tag)
+        }
+
         {Map.put(results, tool_use.id, running_result(tool_use)),
-         Map.put(running, tool_use.id, %{task: task, tool_use: tool_use})}
+         Map.put(running, tool_use.id, entry)}
     end)
   end
 
   @doc """
   Waits in the calling process, the one driving the run, until a running call
   finishes, `timeout` milliseconds pass, or a cancel tagged `cancel_ref`
-  arrives. Then takes the result of every call that has finished by then. A
-  cancel is put back in the mailbox for the run's loop to see.
+  arrives. Progress from a call in `sendable` ends the wait too, once
+  `interval` milliseconds have passed since the wait began. Then
+  takes the result of every call that has finished by then, and the progress
+  of the calls in `sendable`. Progress from any other call is kept for a later
+  result. A cancel is put back in the mailbox for the run's loop to see.
   """
-  @spec await(running(), timeout(), reference()) ::
+  @spec await(running(), timeout(), reference(), MapSet.t(String.t()), non_neg_integer()) ::
           {:results, [map()], running()} | {:timeout, running()} | {:cancelled, running()}
-  def await(running, timeout, cancel_ref) do
-    refs = Map.new(running, fn {id, %{task: task}} -> {task.ref, id} end)
+  def await(running, timeout, cancel_ref, sendable, interval) do
+    wait = %{cancel_ref: cancel_ref, sendable: sendable, release: now() + interval}
 
-    receive do
-      {ref, result} when is_map_key(refs, ref) ->
-        Process.demonitor(ref, [:flush])
-        arrived(running, Map.fetch!(refs, ref), late(result))
+    wait_for(running, deadline(timeout), wait)
+  end
 
-      {:DOWN, ref, :process, _pid, reason} when is_map_key(refs, ref) ->
-        id = Map.fetch!(refs, ref)
-        arrived(running, id, exited(running[id].tool_use, reason, status: "failed"))
+  @doc """
+  Takes the late result of every running call that has finished, and a
+  progress update for each call in `sendable` with output to send, without
+  waiting.
+  """
+  @spec collect(running(), MapSet.t(String.t())) :: {[map()], running()}
+  def collect(running, sendable) do
+    {finished, running} = ready(running)
+    {updates, running} = flush(running, sendable)
 
-      {:claudex_cancel, ^cancel_ref} = cancel ->
-        send(self(), cancel)
-        {:cancelled, running}
-    after
-      timeout -> {:timeout, running}
-    end
+    {finished ++ updates, running}
   end
 
   @doc "Takes the late result of every running call that has finished, without waiting."
@@ -119,27 +159,43 @@ defmodule Claudex.ToolRunner.Async do
   def ready(running) when map_size(running) == 0, do: {[], running}
 
   def ready(running) do
-    calls = Enum.sort_by(running, fn {id, _call} -> id end)
-    outcomes = Task.yield_many(Enum.map(calls, fn {_id, call} -> call.task end), 0)
+    calls = sorted(running)
+    outcomes = Task.yield_many(Enum.map(calls, fn {_id, entry} -> entry.task end), 0)
 
     calls
     |> Enum.zip(outcomes)
     |> Enum.reduce({[], running}, fn
-      {{id, _call}, {_task, {:ok, result}}}, {results, left} ->
-        {results ++ [late(result)], Map.delete(left, id)}
+      {{id, entry}, {_task, {:ok, result}}}, {results, left} ->
+        {results ++ [finished(entry, result)], Map.delete(left, id)}
 
-      {{id, call}, {_task, {:exit, reason}}}, {results, left} ->
-        {results ++ [exited(call.tool_use, reason, status: "failed")], Map.delete(left, id)}
+      {{id, entry}, {_task, {:exit, reason}}}, {results, left} ->
+        result = exited(entry.tool_use, reason, status: "failed")
+        {results ++ [finished(entry, result)], Map.delete(left, id)}
 
       {_call, {_task, nil}}, acc ->
         acc
     end)
   end
 
-  @doc "Stops every running call's task."
+  @doc """
+  Stops every running call's task, returning a `failed` result for each that
+  carries the output it never sent.
+  """
+  @spec end_calls(running()) :: [map()]
+  def end_calls(running) do
+    for {id, entry} <- sorted(running) do
+      Task.shutdown(entry.task, :brutal_kill)
+      stopped_result(id, entry.output ++ take(entry.tag))
+    end
+  end
+
+  @doc "Stops every running call's task, dropping what it hasn't sent."
   @spec shutdown(running()) :: :ok
   def shutdown(running) do
-    Enum.each(running, fn {_id, %{task: task}} -> Task.shutdown(task, :brutal_kill) end)
+    Enum.each(running, fn {_id, entry} ->
+      Task.shutdown(entry.task, :brutal_kill)
+      take(entry.tag)
+    end)
   end
 
   @doc "The first result of a call that is still running."
@@ -152,7 +208,10 @@ defmodule Claudex.ToolRunner.Async do
 
   @doc "The result that ends a call the run gave up on."
   @spec stopped_result(String.t()) :: map()
-  def stopped_result(tool_use_id), do: Tool.result(tool_use_id, @stopped_text, status: "failed")
+  @spec stopped_result(String.t(), [String.t()]) :: map()
+  def stopped_result(tool_use_id, output \\ []) do
+    Tool.result(tool_use_id, Enum.join(output ++ [@stopped_text], "\n"), status: "failed")
+  end
 
   @doc """
   The answer to a `wait` call, saying how the wait ended: whether a late
@@ -180,9 +239,20 @@ defmodule Claudex.ToolRunner.Async do
   def hold_timeout(_tool_use, max_wait_seconds), do: :timer.seconds(max_wait_seconds)
 
   @doc """
+  The ids of the running calls a progress update can go out for with the next
+  message. A call whose first result is in the history's last message, which
+  no reply answers yet, can't take one there.
+  """
+  @spec sendable([map()], running()) :: MapSet.t(String.t())
+  def sendable(messages, running) do
+    running |> Map.keys() |> MapSet.new() |> MapSet.difference(first_result_ids(messages))
+  end
+
+  @doc """
   Adds `results` to a history. After a user message, nothing having answered
-  it, a result replaces the one for its call there, or joins the message;
-  otherwise they go in a new user message.
+  it, a result replaces the one for its call there, keeping a progress
+  update's output, or joins the message. Otherwise they go in a new user
+  message.
   """
   @spec place([map()], [map()]) :: [map()]
   def place(messages, []), do: messages
@@ -191,7 +261,7 @@ defmodule Claudex.ToolRunner.Async do
     case List.last(messages) do
       %{} = last ->
         if user?(last) and is_list(content(last)),
-          do: List.replace_at(messages, -1, merge(last, results)),
+          do: List.replace_at(messages, -1, merge(last, results, first_result_ids(messages))),
           else: Message.append(messages, Message.tool_results(results))
 
       nil ->
@@ -245,15 +315,138 @@ defmodule Claudex.ToolRunner.Async do
     end
   end
 
-  defp arrived(running, id, result) do
-    {more, running} = running |> Map.delete(id) |> ready()
+  defp wait_for(running, deadline, wait) do
+    refs = Map.new(running, fn {id, entry} -> {entry.task.ref, id} end)
+    tags = Map.new(running, fn {id, entry} -> {entry.tag, id} end)
+    cancel_ref = wait.cancel_ref
+    release = next_release(running, wait)
+
+    receive do
+      {ref, result} when is_map_key(refs, ref) ->
+        Process.demonitor(ref, [:flush])
+        id = Map.fetch!(refs, ref)
+        arrived(running, id, finished(running[id], result), wait.sendable)
+
+      {:DOWN, ref, :process, _pid, reason} when is_map_key(refs, ref) ->
+        id = Map.fetch!(refs, ref)
+        result = exited(running[id].tool_use, reason, status: "failed")
+        arrived(running, id, finished(running[id], result), wait.sendable)
+
+      {:claudex_progress, tag, text} when is_map_key(tags, tag) ->
+        id = Map.fetch!(tags, tag)
+        running |> update_in([id, :output], &(&1 ++ [text])) |> wait_for(deadline, wait)
+
+      {:claudex_cancel, ^cancel_ref} = cancel ->
+        send(self(), cancel)
+        {:cancelled, running}
+    after
+      remaining(earliest(deadline, release)) -> released(running, release, wait.sendable)
+    end
+  end
+
+  defp released(running, :infinity, _sendable), do: {:timeout, running}
+
+  defp released(running, release, sendable) do
+    if remaining(release) == 0 do
+      {results, running} = collect(running, sendable)
+      {:results, results, running}
+    else
+      {:timeout, running}
+    end
+  end
+
+  # Waiting output ends the wait no sooner than an interval after it began, so
+  # progress costs the run a request at most that often, however many calls
+  # send it.
+  defp next_release(running, wait) do
+    if Enum.any?(running, fn {id, entry} -> entry.output != [] and id in wait.sendable end),
+      do: wait.release,
+      else: :infinity
+  end
+
+  defp earliest(:infinity, release), do: release
+  defp earliest(deadline, :infinity), do: deadline
+  defp earliest(deadline, release), do: min(deadline, release)
+
+  defp arrived(running, id, result, sendable) do
+    {more, running} = running |> Map.delete(id) |> collect(sendable)
 
     {:results, [result | more], running}
+  end
+
+  defp flush(running, sendable) do
+    running
+    |> sorted()
+    |> Enum.reduce({[], running}, fn {id, entry}, {updates, running} ->
+      output = entry.output ++ take(entry.tag)
+
+      cond do
+        output == [] ->
+          {updates, running}
+
+        MapSet.member?(sendable, id) ->
+          update = Tool.result(entry.tool_use, Enum.join(output, "\n"), status: "running")
+          {updates ++ [update], put_in(running, [id, :output], [])}
+
+        true ->
+          {updates, put_in(running, [id, :output], output)}
+      end
+    end)
+  end
+
+  defp finished(entry, result) do
+    result |> late() |> with_output(entry.output ++ take(entry.tag))
   end
 
   defp exited(tool_use, reason, outcome) do
     Tool.result(tool_use, "The tool's process exited: #{inspect(reason)}", outcome)
   end
+
+  # Output the call sent as progress and never went out comes first, as the
+  # docs ask a result that joins several outputs of one call. The API takes
+  # tool_reference blocks only on their own, so a result holding them goes as
+  # it is.
+  defp with_output(result, []), do: result
+
+  defp with_output(result, output) do
+    if tool_references?(content(result)),
+      do: result,
+      else: put_content(result, join_content(Enum.join(output, "\n"), content(result)))
+  end
+
+  defp tool_references?(blocks) when is_list(blocks),
+    do: Enum.any?(blocks, &(field(&1, :type) == "tool_reference"))
+
+  defp tool_references?(_text), do: false
+
+  defp join_content(earlier, later) when is_binary(earlier) and is_binary(later),
+    do: [earlier, later] |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
+
+  defp join_content(earlier, later), do: text_blocks(earlier) ++ text_blocks(later)
+
+  defp text_blocks(blocks) when is_list(blocks), do: blocks
+  defp text_blocks(text) when text in ["", nil], do: []
+  defp text_blocks(text) when is_binary(text), do: [%{type: "text", text: text}]
+
+  defp take(tag) do
+    receive do
+      {:claudex_progress, ^tag, text} -> [text | take(tag)]
+    after
+      0 -> []
+    end
+  end
+
+  defp readable(text), do: if(String.valid?(text), do: text, else: inspect(text))
+
+  defp now, do: System.monotonic_time(:millisecond)
+
+  defp deadline(:infinity), do: :infinity
+  defp deadline(timeout), do: now() + timeout
+
+  defp remaining(:infinity), do: :infinity
+  defp remaining(deadline), do: max(deadline - now(), 0)
+
+  defp sorted(running), do: Enum.sort_by(running, fn {id, _entry} -> id end)
 
   # A late result can't hold tool_reference blocks, which the API takes only
   # in a call's one and only result, so Claude loses them and gets the rest.
@@ -267,7 +460,29 @@ defmodule Claudex.ToolRunner.Async do
 
   defp late(result), do: result
 
-  defp merge(message, results) do
+  # The calls whose first result sits in the history's last message: those of
+  # the reply that message answers.
+  defp first_result_ids(messages) do
+    case Enum.take(messages, -2) do
+      [answered, last] -> if user?(last), do: tool_use_ids(answered), else: MapSet.new()
+      _short -> MapSet.new()
+    end
+  end
+
+  defp tool_use_ids(message) do
+    case content(message) do
+      blocks when is_list(blocks) ->
+        for block <- blocks, id = tool_use_id(block), into: MapSet.new(), do: id
+
+      _text ->
+        MapSet.new()
+    end
+  end
+
+  defp tool_use_id(%ToolUse{id: id}), do: id
+  defp tool_use_id(block), do: if(field(block, :type) == "tool_use", do: field(block, :id))
+
+  defp merge(message, results, first_ids) do
     {kept, others} = Enum.split_with(content(message), &tool_result?/1)
 
     replaced =
@@ -276,11 +491,19 @@ defmodule Claudex.ToolRunner.Async do
 
         case Enum.find_index(blocks, &(field(&1, :tool_use_id) == id)) do
           nil -> blocks ++ [result]
-          index -> List.replace_at(blocks, index, result)
+          index -> List.update_at(blocks, index, &replacing(&1, result, first_ids))
         end
       end)
 
     put_content(message, replaced ++ others)
+  end
+
+  # A progress update's output stays, joined with the result replacing it; a
+  # first running result has none to keep.
+  defp replacing(block, result, first_ids) do
+    if field(block, :status) == "running" and field(block, :tool_use_id) not in first_ids,
+      do: put_content(result, join_content(content(block), content(result))),
+      else: result
   end
 
   defp user?(message), do: field(message, :role) == "user"

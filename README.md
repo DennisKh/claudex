@@ -388,6 +388,8 @@ The runner gives each call a few seconds to finish, and only a call still runnin
 def export_orders(customer_id), do: MyApp.Exports.run(customer_id)
 ```
 
+A call can report how far it has got with `Claudex.Tool.send_progress/1`, which Claude sees while the call keeps running.
+
 These are the API's [async tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/async-tools), on the models that have them. The runner declares the `wait` tool Claude calls while it has nothing else to do, answers it, and ends any call still running when a run stops, so the history of the run's last turn, with a halted turn's `tool_results`, can be sent again. "Async tools" in `Claudex.ToolRunner` has the details and the options.
 
 ### Tools the API runs

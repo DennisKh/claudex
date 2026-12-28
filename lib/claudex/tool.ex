@@ -234,6 +234,7 @@ defmodule Claudex.Tool do
   alias Claudex.ContentBlock.ToolUse
   alias Claudex.Tool.{CallError, Dispatch, Schema, SchemaError}
   alias Claudex.Tool.Schema.{Strict, StructExpansion}
+  alias Claudex.ToolRunner.Async
   alias Claudex.Tracing
   alias Claudex.Tracing.Attributes
 
@@ -418,6 +419,43 @@ defmodule Claudex.Tool do
     %{type: "tool_result", tool_use_id: tool_use_id, content: content_param(content)}
     |> put_outcome(Keyword.get(opts, :status), Keyword.get(opts, :is_error))
   end
+
+  @doc ~S"""
+  Sends `text` to Claude as progress on the call the current process is
+  running, while the call keeps going. It works in a call to an `async: true`
+  tool that `Claudex.ToolRunner` runs, from the process running that call. It
+  does nothing anywhere else, such as in a process the tool starts, in an
+  ordinary tool, or in a call from code execution, which runs to the end
+  before Claude sees anything. An async tool that runs a conversation of its
+  own runs that conversation's ordinary tools in the call's process, so their
+  progress reports on the call. Blank text sends nothing, and text that isn't
+  valid UTF-8 goes as its `inspect/1` form.
+
+      @doc "Deploys a service to production. A deploy takes several minutes."
+      @tool %{async: true}
+      @spec deploy(String.t()) :: String.t()
+      def deploy(service) do
+        Claudex.Tool.send_progress("Building the image for #{service}")
+        image = MyApp.Docker.build(service)
+        Claudex.Tool.send_progress("Pushed #{image}, rolling out")
+        MyApp.K8s.roll_out(image, on_pod_ready: &Claudex.Tool.send_progress("Pod #{&1} of 10 ready"))
+        "Deployed #{image}"
+      end
+
+  Text sent between two requests goes out as one `running` result, a line
+  each, with the runner's next request. Progress ends a `wait` of the
+  runner's, which costs a request and a reply, at most once per the runner's
+  `:progress_interval`, and a request that only carries progress doesn't
+  count toward `:max_turns`. Claude sees each text once: in an update, or at
+  the start of the call's result if the call finishes or the runner stops it
+  before the text goes out. Text still waiting when you stop a stream early
+  never reaches Claude. An update can't share a message with the call's first
+  `running` result, so after an empty reply from Claude its text waits for the
+  call's result, and a result holding `Claudex.ContentBlock.ToolReference`
+  blocks goes without it.
+  """
+  @spec send_progress(String.t()) :: :ok
+  def send_progress(text) when is_binary(text), do: Async.send_progress(text)
 
   @doc """
   Normalizes a `tools:` value into the plain list of tool maps the

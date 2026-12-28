@@ -2676,10 +2676,75 @@ defmodule Claudex.ToolRunnerTest do
         ToolReference.new("add")
       end
 
+      @doc "Sends each text as progress, every_ms apart, then finishes after then_ms."
+      @tool %{async: true}
+      @spec reporting([String.t()], integer(), integer()) :: String.t()
+      def reporting(texts, every_ms, then_ms) do
+        Enum.each(texts, fn text ->
+          Process.sleep(every_ms)
+          Claudex.Tool.send_progress(text)
+        end)
+
+        Process.sleep(then_ms)
+        "finished"
+      end
+
+      @doc "Reports a search, then finds a tool, after the given milliseconds."
+      @tool %{async: true}
+      @spec search(integer()) :: ToolReference.t()
+      def search(ms) do
+        Claudex.Tool.send_progress("searching the index")
+        Process.sleep(ms)
+        ToolReference.new("add")
+      end
+
+      @doc "Sends progress that isn't valid UTF-8, then finishes after the given milliseconds."
+      @tool %{async: true}
+      @spec garbled(integer()) :: String.t()
+      def garbled(ms) do
+        Claudex.Tool.send_progress(<<"bad ", 255>>)
+        Process.sleep(ms)
+        "finished"
+      end
+
+      @doc "Runs a conversation of its own, whose one tool reports progress."
+      @tool %{async: true}
+      @spec nesting() :: String.t()
+      def nesting do
+        client =
+          Client.new(
+            api_key: "sk-ant-test",
+            max_retries: 0,
+            req_options: [plug: {Req.Test, Claudex.ToolRunnerTest}]
+          )
+
+        params = %{
+          model: "claude-haiku-4-5",
+          max_tokens: 64,
+          tools: Claudex.ToolRunnerTest.InnerTools,
+          messages: [%{role: "user", content: "Be noisy."}]
+        }
+
+        {:ok, _turn} = ToolRunner.run(client, params)
+        "inner run done"
+      end
+
       @doc "Adds two integers."
       @tool true
       @spec add(integer(), integer()) :: integer()
       def add(a, b), do: a + b
+    end
+
+    defmodule InnerTools do
+      use Claudex.Tool
+
+      @doc "Reports progress."
+      @tool true
+      @spec noisy() :: String.t()
+      def noisy do
+        Claudex.Tool.send_progress("from an ordinary tool")
+        "noisy done"
+      end
     end
 
     @async_params %{@params | tools: SlowTools}
@@ -2735,6 +2800,404 @@ defmodule Claudex.ToolRunnerTest do
              ] = last_content(third)
 
       refute Map.has_key?(late, "status")
+    end
+
+    defp reporting(texts, every_ms, then_ms, id \\ "toolu_1") do
+      tool_use("reporting", %{"texts" => texts, "every_ms" => every_ms, "then_ms" => then_ms}, id)
+    end
+
+    test "progress ends a held wait once the interval passes, as one running late result" do
+      respond_with([
+        message([reporting(["step 1", "step 2"], 20, 1_000)], "tool_use"),
+        message([wait_call("toolu_2")], "tool_use"),
+        message([text("Still going.")], "end_turn"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, %Turn{stop: :completed}} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 10, progress_interval: 200]
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, _running}
+      assert_received {:sent, released}
+
+      assert [
+               %{"tool_use_id" => "toolu_2", "content" => "A result arrived."},
+               %{
+                 "tool_use_id" => "toolu_1",
+                 "content" => "step 1\nstep 2",
+                 "status" => "running"
+               } = update
+             ] = last_content(released)
+
+      refute Map.has_key?(update, "is_error")
+
+      assert_received {:sent, final}
+      assert [%{"tool_use_id" => "toolu_1", "content" => "finished"}] = last_content(final)
+    end
+
+    test "progress within the interval rides along with the call's result rather than a request of its own" do
+      respond_with([
+        message([reporting(["a", "b", "c"], 30, 300)], "tool_use"),
+        message([wait_call("toolu_2")], "tool_use"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, %Turn{stop: :completed}} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 10, progress_interval: 5_000]
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, _running}
+      assert_received {:sent, late}
+
+      assert [
+               %{"tool_use_id" => "toolu_2", "content" => "A result arrived."},
+               %{"tool_use_id" => "toolu_1", "content" => "a\nb\nc\nfinished"}
+             ] = last_content(late)
+
+      refute_received {:sent, _more}
+    end
+
+    test "after an update goes out, the call's next one waits a full interval again" do
+      respond_with([
+        message([reporting(["a", "b", "c"], 120, 2_000)], "tool_use"),
+        message([wait_call("toolu_2")], "tool_use"),
+        message([wait_call("toolu_3")], "tool_use"),
+        message([text("Still going.")], "end_turn"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, _turn} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 10, progress_interval: 200]
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, _running}
+      assert_received {:sent, first_update}
+      assert_received {:sent, second_update}
+
+      assert [_answer, %{"tool_use_id" => "toolu_1", "content" => "a"}] =
+               last_content(first_update)
+
+      # "b" arrives 30 ms after the first update and "c" 150 ms after it, so
+      # only a fresh interval holds the update until both are in.
+      assert [_answer, %{"tool_use_id" => "toolu_1", "content" => "b\nc"}] =
+               last_content(second_update)
+    end
+
+    test "progress held back by the interval goes out when the wait runs out" do
+      respond_with([
+        message([reporting(["a"], 20, 3_000)], "tool_use"),
+        message([wait_call("toolu_2", %{"timeout_seconds" => 1})], "tool_use"),
+        message([text("Still going.")], "end_turn"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, _turn} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 10, progress_interval: 60_000]
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, _running}
+      assert_received {:sent, ran_out}
+
+      assert [
+               %{"tool_use_id" => "toolu_2", "content" => "A result arrived."},
+               %{"tool_use_id" => "toolu_1", "content" => "a", "status" => "running"}
+             ] = last_content(ran_out)
+    end
+
+    test "a request that only delivers progress doesn't count toward max_turns" do
+      test_pid = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+        body = Jason.decode!(raw_body)
+        send(test_pid, {:sent, body})
+        n = length(body["messages"])
+
+        reply =
+          cond do
+            n == 1 ->
+              message([reporting(Enum.map(1..12, &"line #{&1}"), 50, 0)], "tool_use")
+
+            Enum.any?(last_content(body), &(&1["content"] =~ "finished")) ->
+              message([text("Done.")], "end_turn")
+
+            true ->
+              message([wait_call("toolu_w#{n}")], "tool_use")
+          end
+
+        MessageStream.respond(conn, reply)
+      end)
+
+      assert {:ok, %Turn{stop: :completed}} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 10, progress_interval: 50],
+                 max_turns: 3
+               )
+
+      sent =
+        for _ <- 1..30, reduce: 0, do: (n -> receive(do: ({:sent, _} -> n + 1), after: (0 -> n)))
+
+      assert sent > 3
+    end
+
+    test "progress from several calls ends a wait at most once per interval" do
+      test_pid = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+        body = Jason.decode!(raw_body)
+        n = length(body["messages"])
+        send(test_pid, {:sent_at, n, System.monotonic_time(:millisecond)})
+
+        reply =
+          cond do
+            n == 1 ->
+              message(
+                [
+                  reporting(Enum.map(1..40, &"a#{&1}"), 20, 2_000, "toolu_1"),
+                  reporting(Enum.map(1..40, &"b#{&1}"), 23, 2_000, "toolu_2")
+                ],
+                "tool_use"
+              )
+
+            n >= 9 ->
+              message([text("Enough.")], "end_turn")
+
+            true ->
+              message([wait_call("toolu_w#{n}")], "tool_use")
+          end
+
+        MessageStream.respond(conn, reply)
+      end)
+
+      client()
+      |> ToolRunner.stream!(@async_params, async: [grace_period: 10, progress_interval: 200])
+      |> Enum.take(5)
+
+      times =
+        for _ <- 1..20, reduce: [] do
+          acc -> receive(do: ({:sent_at, _n, at} -> acc ++ [at]), after: (0 -> acc))
+        end
+
+      # The first gap is the call's own reply; every wait after it is ended
+      # by progress, which the interval spaces out across both calls.
+      gaps =
+        times
+        |> Enum.chunk_every(2, 1, :discard)
+        |> Enum.map(fn [a, b] -> b - a end)
+        |> Enum.drop(1)
+
+      assert length(gaps) >= 3
+      assert Enum.all?(gaps, &(&1 >= 190)), "requests came #{inspect(gaps)} ms apart"
+    end
+
+    test "progress that isn't valid UTF-8 goes as its inspect form" do
+      respond_with([
+        message([tool_use("garbled", %{"ms" => 300})], "tool_use"),
+        message([wait_call("toolu_2")], "tool_use"),
+        message([wait_call("toolu_3")], "tool_use"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, %Turn{stop: :completed}} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 10, progress_interval: 0]
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, _running}
+      assert_received {:sent, update}
+
+      assert [_answer, %{"tool_use_id" => "toolu_1", "content" => content}] = last_content(update)
+      assert content == inspect(<<"bad ", 255>>)
+    end
+
+    test "an ordinary tool's progress in a run inside an async call reports on that call" do
+      respond_with([
+        message([tool_use("nesting", %{})], "tool_use"),
+        message([tool_use("noisy", %{}, "toolu_inner")], "tool_use"),
+        message([text("Noisy is done.")], "end_turn"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, %Turn{stop: :completed}} =
+               ToolRunner.run(client(), @async_params, async: [grace_period: 2_000])
+
+      assert_received {:sent, _outer}
+      assert_received {:sent, _inner}
+      assert_received {:sent, _inner_answered}
+      assert_received {:sent, outer_answered}
+
+      assert [
+               %{"tool_use_id" => "toolu_1", "content" => "from an ordinary tool\ninner run done"}
+             ] = last_content(outer_answered)
+    end
+
+    test "blank progress sends nothing" do
+      respond_with([
+        message([reporting(["", " ", "\n"], 10, 300)], "tool_use"),
+        message([wait_call("toolu_2")], "tool_use"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, %Turn{stop: :completed}} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 50, progress_interval: 0]
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, _running}
+      assert_received {:sent, late}
+
+      assert [_wait_answer, %{"tool_use_id" => "toolu_1", "content" => "finished"}] =
+               last_content(late)
+    end
+
+    test "a result holding tool_reference blocks goes without the call's progress" do
+      respond_with([
+        message([tool_use("search", %{"ms" => 10})], "tool_use"),
+        message([text("Found it.")], "end_turn")
+      ])
+
+      assert {:ok, _turn} = ToolRunner.run(client(), @async_params, async: [grace_period: 500])
+
+      assert_received {:sent, _first}
+      assert_received {:sent, answered}
+
+      assert [%{"tool_use_id" => "toolu_1", "content" => [%{"type" => "tool_reference"}]}] =
+               last_content(answered)
+    end
+
+    test "progress sent within the grace period comes first in the call's result" do
+      respond_with([
+        message([reporting(["step 1", "step 2"], 10, 10)], "tool_use"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, _turn} = ToolRunner.run(client(), @async_params, async: [grace_period: 500])
+
+      assert_received {:sent, _first}
+      assert_received {:sent, answered}
+
+      assert [%{"tool_use_id" => "toolu_1", "content" => "step 1\nstep 2\nfinished"} = result] =
+               last_content(answered)
+
+      refute Map.has_key?(result, "status")
+    end
+
+    test "progress that arrives between requests goes out as one update" do
+      respond_with([
+        message([reporting(["a", "b"], 20, 300)], "tool_use"),
+        message([tool_use("add", %{"a" => 1, "b" => 2}, "toolu_2")], "tool_use"),
+        message([text("Still going.")], "end_turn"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      slow_gate = fn _call ->
+        Process.sleep(150)
+        :ok
+      end
+
+      assert {:ok, _turn} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 10],
+                 before_call: slow_gate
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, _running}
+      assert_received {:sent, both}
+
+      assert [
+               %{"tool_use_id" => "toolu_2", "content" => "3"},
+               %{"tool_use_id" => "toolu_1", "content" => "a\nb", "status" => "running"}
+             ] = last_content(both)
+    end
+
+    test "after an empty reply, progress waits for the call's result and joins it" do
+      respond_with([
+        message([reporting(["a"], 50, 300)], "tool_use"),
+        message([], "end_turn"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, %Turn{stop: :completed}} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 10, progress_interval: 0]
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, _running}
+      assert_received {:sent, late}
+
+      assert [%{"tool_use_id" => "toolu_1", "content" => "a\nfinished"} = result] =
+               last_content(late)
+
+      refute Map.has_key?(result, "status")
+      refute_received {:sent, _more}
+    end
+
+    test "a result replacing a progress update after an empty reply keeps the update's output" do
+      respond_with([
+        message([reporting(["a"], 50, 300)], "tool_use"),
+        message([wait_call("toolu_2")], "tool_use"),
+        message([], "end_turn"),
+        message([text("Done.")], "end_turn")
+      ])
+
+      assert {:ok, %Turn{stop: :completed}} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 10, progress_interval: 0]
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, _running}
+      assert_received {:sent, _update}
+      assert_received {:sent, late}
+
+      assert [
+               %{"tool_use_id" => "toolu_2", "content" => "A result arrived."},
+               %{"tool_use_id" => "toolu_1", "content" => "a\nfinished"} = result
+             ] = last_content(late)
+
+      refute Map.has_key?(result, "status")
+    end
+
+    test "a call ended with progress it never sent carries it in its failed result" do
+      respond_with([
+        message([reporting(["step 1"], 0, 5_000)], "tool_use"),
+        message([text("It's running.")], "end_turn")
+      ])
+
+      assert {:ok, %Turn{stop: :max_turns} = turn} =
+               ToolRunner.run(client(), @async_params, async: [grace_period: 50], max_turns: 2)
+
+      assert %{content: [%{tool_use_id: "toolu_1", status: "failed", content: content}]} =
+               List.last(turn.messages)
+
+      assert content ==
+               "step 1\nThis tool call was stopped before it finished. Its outcome is unknown."
+    end
+
+    test "progress a call sends after the run stops never reaches the caller" do
+      respond_with([message([reporting(["a", "b", "c", "d"], 30, 0)], "tool_use")])
+
+      client()
+      |> ToolRunner.stream!(@async_params, async: [grace_period: 10])
+      |> Stream.each(fn _turn -> Process.sleep(100) end)
+      |> Enum.take(1)
+
+      Process.sleep(200)
+      refute_received {:claudex_progress, _tag, _text}
     end
 
     test "a turn Claude ends with a call running is handed over at once, and the late result goes back alone" do

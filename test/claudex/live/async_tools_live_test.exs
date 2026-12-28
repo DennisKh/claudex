@@ -24,6 +24,16 @@ defmodule Claudex.Live.AsyncToolsTest do
       "227 passed, 1 failed: test_login"
     end
 
+    @doc "Builds one package. A build takes minutes, and reports how far it got."
+    @tool %{async: true}
+    @spec build(String.t()) :: String.t()
+    def build(_package) do
+      Process.sleep(1_000)
+      Claudex.Tool.send_progress("Compiled 12 of 40 modules.")
+      Process.sleep(3_000)
+      "Build succeeded."
+    end
+
     @doc "Runs the benchmark suite of one package. A run takes many minutes."
     @tool %{async: true}
     @spec run_benchmarks(String.t()) :: String.t()
@@ -70,6 +80,36 @@ defmodule Claudex.Live.AsyncToolsTest do
     assert [%{status: "running"} | later] = Enum.filter(results, &(&1.tool_use_id == call_id))
     assert [%{content: "227 passed, 1 failed: test_login"}] = later
     assert Message.text(last.message) =~ "test_login"
+  end
+
+  test "a call's progress reaches Claude before its outcome", %{client: client} do
+    params = params("claude-haiku-5-5", "Build the api package and tell me how it went.")
+
+    assert {:ok, %Turn{stop: :completed, running: []} = last} =
+             ToolRunner.run(client, params, async: [grace_period: 200, progress_interval: 500])
+
+    [call_id] =
+      for %{role: "assistant", content: blocks} <- last.messages,
+          is_list(blocks),
+          %{name: "build", id: id} <- blocks,
+          do: id
+
+    assert [%{status: "running"} | later] =
+             for(
+               %{content: blocks} <- last.messages,
+               is_list(blocks),
+               %{type: "tool_result", tool_use_id: ^call_id} = result <- blocks,
+               do: result
+             )
+
+    assert Enum.any?(
+             later,
+             &(&1[:status] == "running" and &1.content =~ "Compiled 12 of 40 modules.")
+           ),
+           "the progress went out only with the call's result: #{inspect(later)}"
+
+    assert List.last(later).content =~ "Build succeeded."
+    refute Map.get(List.last(later), :status) == "running"
   end
 
   test "a cancel while a call runs ends it as failed and stops its process", %{client: client} do
