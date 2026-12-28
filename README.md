@@ -5,7 +5,7 @@
 [![CI](https://github.com/DennisKh/claudex/actions/workflows/ci.yml/badge.svg)](https://github.com/DennisKh/claudex/actions/workflows/ci.yml)
 [![License](https://img.shields.io/hexpm/l/claudex.svg)](https://github.com/DennisKh/claudex/blob/main/LICENSE)
 
-An Elixir SDK for the [Claude API](https://platform.claude.com/docs/en/api/overview) that runs the whole tool conversation, streams with backpressure, and derives JSON schemas from your typespecs. Messages, tools, structured outputs, files and batches.
+An Elixir SDK for the [Claude API](https://platform.claude.com/docs/en/api/overview) that runs the whole tool conversation, streams with backpressure, and derives JSON schemas from your typespecs. Messages, tools, async tools, structured outputs, files and batches.
 
 ## Installation
 
