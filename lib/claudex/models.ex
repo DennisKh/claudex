@@ -3,9 +3,8 @@ defmodule Claudex.Models do
   The Models API — find out which models your key can use and what each one
   supports.
 
-  Resolves an alias like `"claude-opus-4-5"` to the dated model id it currently
-  points at. Each entry is a `Claudex.Model`, and `list/2` returns a
-  `Claudex.Page` of them.
+  Each entry is a `Claudex.Model`, and `list/2` returns a `Claudex.Page` of
+  them.
   """
 
   alias Claudex.{API, Client, Error, Model, Page}
@@ -26,7 +25,7 @@ defmodule Claudex.Models do
       {:ok, page} = Claudex.Models.list(client, limit: 5)
 
       Enum.map(page.data, & &1.id)
-      #=> ["claude-opus-5", "claude-sonnet-5"]
+      #=> ["claude-sonnet-5-6", "claude-opus-5-6", ...]
 
   Options become query parameters. The API defines four:
 

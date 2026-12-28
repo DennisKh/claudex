@@ -848,10 +848,10 @@ See `Claudex.Tracing` for the span tree and what each one carries.
 ```elixir
 {:ok, page} = Claudex.Models.list(client, limit: 5)
 Enum.map(page.data, & &1.id)
-#=> ["claude-opus-5", "claude-sonnet-5", ...]
+#=> ["claude-sonnet-5-6", "claude-opus-5-6", ...]
 
-{:ok, model} = Claudex.Models.retrieve(client, "claude-opus-4-5")
-model.id           #=> "claude-opus-4-5-20251101"
+{:ok, model} = Claudex.Models.retrieve(client, "claude-opus-5")
+model.id           #=> "claude-opus-5"
 model.max_tokens   #=> 128000
 ```
 
@@ -862,7 +862,7 @@ client
 |> Claudex.Models.stream!()
 |> Enum.filter(&Claudex.Model.supports?(&1, "code_execution"))
 |> Enum.map(& &1.id)
-#=> ["claude-opus-5", "claude-sonnet-5", ...]
+#=> ["claude-sonnet-5-6", "claude-opus-5-6", ...]
 ```
 
 Pages are fetched as they're consumed, so `Enum.take(5)` costs one request. `Claudex.Files` and `Claudex.Messages.Batches` have the same function, and each threads whichever cursor its endpoint uses.
