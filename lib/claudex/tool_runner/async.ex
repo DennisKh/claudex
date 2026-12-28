@@ -493,20 +493,21 @@ defmodule Claudex.ToolRunner.Async do
 
         case Enum.find_index(blocks, &(field(&1, :tool_use_id) == id)) do
           nil -> blocks ++ [result]
-          index -> List.update_at(blocks, index, &replacing(&1, result, first_ids))
+          index -> List.update_at(blocks, index, &keep_progress(result, &1, first_ids))
         end
       end)
 
     put_content(message, replaced ++ others)
   end
 
-  # A progress update's output stays, joined with the result replacing it; a
-  # first running result has none to keep.
-  defp replacing(block, result, first_ids) do
-    if field(block, :status) == "running" and field(block, :tool_use_id) not in first_ids,
-      do: put_content(result, join_content(content(block), content(result))),
+  defp keep_progress(result, replaced, first_ids) do
+    if progress_update?(replaced, first_ids),
+      do: put_content(result, join_content(content(replaced), content(result))),
       else: result
   end
+
+  defp progress_update?(block, first_ids),
+    do: field(block, :status) == "running" and field(block, :tool_use_id) not in first_ids
 
   defp user?(message), do: field(message, :role) == "user"
 
