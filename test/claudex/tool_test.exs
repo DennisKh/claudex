@@ -754,6 +754,11 @@ defmodule Claudex.ToolTest do
     assert %{status: "failed"} = Claudex.Tool.result("toolu_1", "stopped", status: "failed")
   end
 
+  test "send_progress/1 outside an async call sends nothing" do
+    assert Claudex.Tool.send_progress("step 1") == :ok
+    refute_received _anything
+  end
+
   test "result/3 refuses a status together with is_error, as the API does" do
     assert_raise ArgumentError, ~r/status and is_error/, fn ->
       Claudex.Tool.result("toolu_1", "x", status: "failed", is_error: true)
