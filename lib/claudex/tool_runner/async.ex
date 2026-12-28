@@ -463,9 +463,11 @@ defmodule Claudex.ToolRunner.Async do
   # The calls whose first result sits in the history's last message: those of
   # the reply that message answers.
   defp first_result_ids(messages) do
-    case Enum.take(messages, -2) do
-      [answered, last] -> if user?(last), do: tool_use_ids(answered), else: MapSet.new()
-      _short -> MapSet.new()
+    with [answered, last] <- Enum.take(messages, -2),
+         true <- user?(last) do
+      tool_use_ids(answered)
+    else
+      _no_first_results -> MapSet.new()
     end
   end
 
