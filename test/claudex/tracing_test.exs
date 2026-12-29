@@ -968,6 +968,27 @@ defmodule Claudex.TracingTest do
     assert recorded["gen_ai.response.finish_reasons"] == ["end_turn"]
   end
 
+  # message_start reports the 1 output token generated so far, not the reply's 600.
+  test "a stream the caller stops part-way records what message_start settled" do
+    Application.put_env(:claudex, :trace_content, true)
+    Req.Test.stub(__MODULE__, &Plug.Conn.send_resp(&1, 200, Fixtures.sse!("thinking_stream")))
+
+    client()
+    |> Messages.stream!(@params)
+    |> Enum.find(&match?(%Event.ContentBlockDelta{}, &1))
+
+    [request] = named(collect_spans([]), "chat claude-haiku-4-5")
+    recorded = attributes(request)
+
+    assert recorded["gen_ai.response.id"] == "msg_011CejCGrY3SQWbdCZPDUPzU"
+    assert recorded["gen_ai.response.model"] == "claude-haiku-4-5-20251001"
+    assert recorded["gen_ai.usage.input_tokens"] == 60
+
+    refute Map.has_key?(recorded, "gen_ai.usage.output_tokens")
+    refute Map.has_key?(recorded, "gen_ai.response.finish_reasons")
+    refute Map.has_key?(recorded, "gen_ai.completion")
+  end
+
   test "a stream the caller stops at message_delta still records the reply" do
     Application.put_env(:claudex, :trace_content, true)
     stream_reply(message())

@@ -37,20 +37,24 @@ defmodule Claudex.Stream.Connection do
 
   defp record(event, :untraced), do: {[event], :untraced}
 
-  defp record(%module{} = event, state) do
+  defp record(event, state) do
     state = %{state | accumulator: Accumulator.add(state.accumulator, event)}
-
-    if module in @reply_events, do: record_reply(state)
+    record_reply(event, state)
 
     {[event], state}
   end
 
-  defp record_reply(state) do
+  defp record_reply(%Event.MessageStart{message: message}, state),
+    do: Tracing.set_attributes(state.span, Attributes.reply_start(message))
+
+  defp record_reply(%module{}, state) when module in @reply_events do
     case Accumulator.message(state.accumulator) do
       nil -> :ok
       message -> Tracing.set_attributes(state.span, Attributes.reply(message))
     end
   end
+
+  defp record_reply(_event, _state), do: :ok
 
   defp event(sse_event) do
     case Event.from_sse(sse_event) do

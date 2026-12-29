@@ -61,6 +61,10 @@ defmodule Claudex.Tracing do
   `cyber`, under `anthropic.message.stop_details.category`. The attribute is
   absent when the refusal names no category.
 
+  The request span of a stream stopped part-way has the model and the input
+  tokens counted when the reply began, which leaves out what server tools added
+  later. It has no output count, stop reason or content.
+
   ## What a trace looks like
 
   A whole tool conversation is one trace, whatever number of turns it took:

@@ -97,9 +97,12 @@ defmodule Claudex.Tracing.AttributesTest do
       assert attributes["gen_ai.usage.input_tokens"] == 11_714
       assert attributes["gen_ai.usage.cache_read.input_tokens"] == 11_702
 
-      streamed = Attributes.reply(%Message{usage: Usage.decode(usage), content: []})
+      message = %Message{usage: Usage.decode(usage), content: []}
 
-      assert streamed["gen_ai.usage.input_tokens"] == 11_714
+      for streamed <- [Attributes.reply(message), Attributes.reply_start(message)] do
+        assert streamed["gen_ai.usage.input_tokens"] == 11_714
+        assert streamed["gen_ai.usage.cache_read.input_tokens"] == 11_702
+      end
     end
 
     test "reads the id, the snapshot model, the tokens and the stop reason" do

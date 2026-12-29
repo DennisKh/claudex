@@ -136,6 +136,22 @@ defmodule Claudex.Tracing.Attributes do
   end
 
   @doc """
+  Builds the attributes the opening of a streamed reply adds to its span, so a
+  stream stopped part-way still names its model and the input counted so far.
+
+  The output count is left out: `message_start` reports the tokens generated
+  so far, not the total.
+  """
+  @spec reply_start(Message.t()) :: map()
+  def reply_start(%Message{} = message) do
+    %{}
+    |> put_present("gen_ai.response.id", message.id)
+    |> put_present("gen_ai.response.model", message.model)
+    |> put_usage(message.usage)
+    |> Map.delete("gen_ai.usage.output_tokens")
+  end
+
+  @doc """
   Builds the attributes a reply assembled from a stream adds to its span.
 
   The non-streaming path reads these off the response body. A streamed reply
