@@ -24,6 +24,7 @@ defmodule Claudex.Client do
                      "`config :claudex, api_key: ...`, or set ANTHROPIC_API_KEY"
   @default_max_retries 2
   @default_receive_timeout :timer.minutes(10)
+  @stream_idle_timeout :timer.minutes(5)
   @initial_retry_delay 500
   @max_retry_delay :timer.seconds(8)
   @default_connect_timeout :timer.seconds(5)
@@ -82,7 +83,10 @@ defmodule Claudex.Client do
       tokens of `max_tokens`. A request that times out is retried, up to
       `:max_retries` times. With the default, `Claudex.Messages.create/2`
       refuses a `max_tokens` that can outlast it; a timeout of your own is
-      not checked.
+      not checked. Also with the default, a streamed reply or batch result
+      that goes silent for 5 minutes after its first data ends with a
+      `:timeout` error, and is not retried. A client set to exactly 10 minutes
+      counts as having the default.
     * `:connect_timeout` - how long to wait for the TCP/TLS handshake, in
       milliseconds, defaults to 5 seconds — a slow or unreachable host
       fails fast instead of hanging for the full `:receive_timeout`.
@@ -219,6 +223,14 @@ defmodule Claudex.Client do
   @spec default_receive_timeout?(t()) :: boolean()
   def default_receive_timeout?(%__MODULE__{req: req}) do
     Req.Request.get_option(req, :receive_timeout) == @default_receive_timeout
+  end
+
+  @doc false
+  @spec stream_idle_timeout(t()) :: timeout()
+  def stream_idle_timeout(%__MODULE__{req: req} = client) do
+    if default_receive_timeout?(client),
+      do: Req.Request.get_private(req, :claudex_stream_idle_timeout, @stream_idle_timeout),
+      else: :infinity
   end
 
   defp api_key_step(api_key) do

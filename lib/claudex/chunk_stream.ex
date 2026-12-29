@@ -120,6 +120,7 @@ defmodule Claudex.ChunkStream do
       decoder: decoder(decode),
       metadata: metadata,
       cancel_ref: cancel_ref,
+      idle_timeout: Client.stream_idle_timeout(client),
       span: start_span(metadata, request_options, opts),
       first_chunk: nil,
       chunks: 0,
@@ -167,14 +168,25 @@ defmodule Claudex.ChunkStream do
          }}
 
       {^producer_ref, :transport_error, exception} ->
-        {:halt, %{state | failure: Error.from_transport(exception), cause: exception}}
+        {:halt, transport_failure(state, exception)}
 
       {:DOWN, ^producer_monitor, :process, _producer, reason} ->
         error = Error.stream_error("the process running the request exited: #{inspect(reason)}")
 
         {:halt, %{state | failure: error, producer_down?: true}}
+    after
+      idle_timeout(state) ->
+        {:halt, transport_failure(state, %Req.TransportError{reason: :timeout})}
     end
   end
+
+  # Until the response starts, the wait can span several attempts, each limited
+  # by the client's :receive_timeout.
+  defp idle_timeout(%{response: %{status: nil}}), do: :infinity
+  defp idle_timeout(%{idle_timeout: idle_timeout}), do: idle_timeout
+
+  defp transport_failure(state, exception),
+    do: %{state | failure: Error.from_transport(exception), cause: exception}
 
   defp disconnect(state) do
     close(state)
