@@ -118,12 +118,23 @@ config :claudex,
   max_retries: 2,
   receive_timeout: :timer.minutes(10),
   connect_timeout: :timer.seconds(5),
-  beta: ["context-management-2025-06-27"],
-  req_options: [finch: MyApp.Finch]
+  beta: ["context-management-2025-06-27"]
 
 client = Claudex.new()                    # picks all of that up
 scoped = Claudex.new(api_key: other_key)  # one override, the rest from config
 ```
+
+Any other [Req](https://hexdocs.pm/req) option goes in `:req_options`. Requests share a pool of 50 connections to the API, and a stream holds one until it ends. `finch: [size: 100]` there makes the pool bigger, and `finch: [name: MyApp.Finch]` uses a [Finch](https://hexdocs.pm/finch) pool from your own supervision tree:
+
+```elixir
+children = [
+  {Finch, name: MyApp.Finch, pools: %{default: [size: 100]}}
+]
+
+client = Claudex.new(req_options: [finch: [name: MyApp.Finch]])
+```
+
+With `:finch` set, `:connect_timeout` is ignored and the pool's own applies, 5 seconds by default.
 
 `Claudex.Client.put_header/3` returns a copy of a client that sends one more header, such as `anthropic-workspace-id` for a key that can act on more than one workspace:
 
