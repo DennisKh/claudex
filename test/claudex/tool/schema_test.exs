@@ -13,7 +13,9 @@ defmodule Claudex.Tool.SchemaTest do
     {:spec, {:"::", [], [{name, [], arg_types}, quote(do: term())]}, {__MODULE__, {1, 1}}}
   end
 
-  defp build(name, args, specs), do: Schema.build(name, args, specs, __ENV__)
+  defp build(name, args, specs), do: Schema.build(name, args, specs, env_outside_a_module())
+
+  defp env_outside_a_module, do: %{__ENV__ | module: nil}
 
   test "maps a scalar @spec to typed properties and marks params without defaults required" do
     args = [var(:a), var(:b)]
