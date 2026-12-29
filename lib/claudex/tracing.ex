@@ -57,6 +57,10 @@ defmodule Claudex.Tracing do
   includes the tokens read from and written to the cache, which
   `Claudex.Usage`'s `input_tokens` leaves out.
 
+  A refused request also records the policy category that declined it, such as
+  `cyber`, under `anthropic.message.stop_details.category`. The attribute is
+  absent when the refusal names no category.
+
   ## What a trace looks like
 
   A whole tool conversation is one trace, whatever number of turns it took:

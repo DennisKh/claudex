@@ -121,6 +121,34 @@ defmodule Claudex.Tracing.AttributesTest do
       assert attributes["http.response.status_code"] == 200
     end
 
+    # The refusal documented at
+    # platform.claude.com/docs/en/build-with-claude/refusals-and-fallback.
+    test "a refusal records its category from a body or a decoded message" do
+      details = %{
+        "type" => "refusal",
+        "category" => "cyber",
+        "explanation" => "This request was declined because it could enable cyber harm."
+      }
+
+      body = %{"stop_reason" => "refusal", "stop_details" => details, "content" => []}
+      message = %Message{stop_reason: "refusal", stop_details: details, content: []}
+
+      for attributes <- [Attributes.response(body, 200), Attributes.reply(message)] do
+        assert attributes["gen_ai.response.finish_reasons"] == ["refusal"]
+        assert attributes["anthropic.message.stop_details.category"] == "cyber"
+      end
+    end
+
+    test "a refusal under no named category records none" do
+      details = %{"type" => "refusal", "category" => nil, "explanation" => nil}
+      body = %{"stop_reason" => "refusal", "stop_details" => details, "content" => []}
+
+      refute Map.has_key?(
+               Attributes.response(body, 200),
+               "anthropic.message.stop_details.category"
+             )
+    end
+
     test "a body that is not a map at all is just the status" do
       assert Attributes.response("<html>", 502) == %{"http.response.status_code" => 502}
     end

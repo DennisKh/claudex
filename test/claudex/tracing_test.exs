@@ -968,6 +968,23 @@ defmodule Claudex.TracingTest do
     assert recorded["gen_ai.response.finish_reasons"] == ["end_turn"]
   end
 
+  test "a streamed refusal records its category" do
+    details = %{"type" => "refusal", "category" => "cyber", "explanation" => nil}
+
+    message()
+    |> Map.merge(%{"content" => [], "stop_reason" => "refusal", "stop_details" => details})
+    |> stream_reply()
+
+    client() |> Messages.stream!(@params) |> Stream.run()
+
+    [request] = named(collect_spans([]), "chat claude-haiku-4-5")
+
+    assert %{
+             "gen_ai.response.finish_reasons" => ["refusal"],
+             "anthropic.message.stop_details.category" => "cyber"
+           } = attributes(request)
+  end
+
   test "a streamed reply records its content when content is on" do
     Application.put_env(:claudex, :trace_content, true)
     stream_reply(message())
