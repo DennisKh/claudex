@@ -1,7 +1,7 @@
 defmodule Claudex.ChunkStreamTest do
   use ExUnit.Case, async: true
 
-  alias Claudex.{ChunkStream, Client}
+  alias Claudex.{ChunkStream, Client, Error}
 
   defmodule FloodTransport do
     @moduledoc """
@@ -70,6 +70,27 @@ defmodule Claudex.ChunkStreamTest do
     def run(request) do
       send(List.last(Process.get(:"$callers")), {:attempt, self()})
       request.into.({:data, "first\n"}, {request, Req.Response.new(status: 200)})
+    end
+  end
+
+  defmodule StalledTransport do
+    @moduledoc "Hands over one chunk, then goes silent with the connection still open."
+
+    @doc false
+    def run(request) do
+      {:cont, _acc} = request.into.({:data, "first\n"}, {request, Req.Response.new(status: 200)})
+      Process.sleep(:infinity)
+    end
+  end
+
+  defmodule SlowStartTransport do
+    @moduledoc "Takes a while to start its response, then sends all of it."
+
+    @doc false
+    def run(request) do
+      Process.sleep(200)
+      {:cont, acc} = request.into.({:data, "first\n"}, {request, Req.Response.new(status: 200)})
+      acc
     end
   end
 
@@ -198,5 +219,33 @@ defmodule Claudex.ChunkStreamTest do
       |> Enum.take(1)
 
     assert stalled_at == {2, 1}
+  end
+
+  describe "a response that goes silent" do
+    defp chunks(transport) do
+      client =
+        Client.new(api_key: "sk-ant-test", max_retries: 0, req_options: [adapter: transport])
+
+      req = Req.Request.put_private(client.req, :claudex_stream_idle_timeout, 50)
+
+      ChunkStream.stream(
+        %{client | req: req},
+        [method: :get, url: "/v1/models"],
+        {Chunks, &[&1]}
+      )
+    end
+
+    test "raises a timeout after the chunks it did send" do
+      test = self()
+
+      stream = StalledTransport |> chunks() |> Stream.each(&send(test, {:chunk, &1}))
+
+      assert %Error{type: :timeout} = catch_error(Stream.run(stream))
+      assert_received {:chunk, "first\n"}
+    end
+
+    test "is not timed until the response starts" do
+      assert ["first\n"] = SlowStartTransport |> chunks() |> Enum.to_list()
+    end
   end
 end

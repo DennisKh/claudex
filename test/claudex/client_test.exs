@@ -51,6 +51,14 @@ defmodule Claudex.ClientTest do
     assert sent_header(client, "x-api-key") == ["sk-ant-test"]
   end
 
+  test "stream_idle_timeout/1 is 5 minutes, or unlimited with a receive_timeout of its own" do
+    assert Client.stream_idle_timeout(Client.new(api_key: "sk-ant-test")) == :timer.minutes(5)
+
+    # Over HTTP/1, Finch applies that one to every chunk already.
+    own = Client.new(api_key: "sk-ant-test", receive_timeout: :timer.minutes(20))
+    assert Client.stream_idle_timeout(own) == :infinity
+  end
+
   test "new/1 sets a connect timeout, overridable and mergeable" do
     default = Client.new(api_key: "sk-ant-test")
     assert default.req.options.connect_options[:timeout] == :timer.seconds(5)
