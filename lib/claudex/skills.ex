@@ -8,7 +8,7 @@ defmodule Claudex.Skills do
       Claudex.ToolRunner.run(client, %{
         model: "claude-opus-5",
         max_tokens: 4096,
-        container: %{skills: [%{type: "custom", skill_id: skill.id, version: "latest"}]},
+        container: %{skills: [skill]},
         tools: [%{type: "code_execution_20250825", name: "code_execution"}],
         messages: [Claudex.Message.user("Make my expense report.")]
       })
@@ -24,9 +24,9 @@ defmodule Claudex.Skills do
 
   ## Versions
 
-  A skill holds one or more versions, and `version: "latest"` in a request
-  runs the newest. `create_version/3` uploads a new one, which has to keep the
-  skill's `name`:
+  A skill holds one or more versions, and a request that names none runs the
+  newest, as `version: "latest"` does. `create_version/3` uploads a new one,
+  which has to keep the skill's `name`:
 
       {:ok, version} = Claudex.Skills.create_version(client, skill.id, "priv/skills/expense-report")
 

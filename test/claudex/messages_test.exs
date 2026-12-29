@@ -1,8 +1,8 @@
 defmodule Claudex.MessagesTest do
   use ExUnit.Case, async: true
 
-  alias Claudex.{Client, Error, MCP, Message, Messages}
-  alias Claudex.TestSupport.Ticket
+  alias Claudex.{Client, Error, MCP, Message, Messages, Skill}
+  alias Claudex.TestSupport.{Fixtures, Ticket}
 
   defmodule Tools do
     use Claudex.Tool
@@ -185,6 +185,36 @@ defmodule Claudex.MessagesTest do
       ],
       tools: [%{type: "mcp_toolset", mcp_server_name: "github"}],
       messages: [%{role: "user", content: "which issues are open?"}]
+    }
+
+    assert {:ok, _message} = Messages.create(client(), params)
+  end
+
+  test "create/2 sends skill structs as the API names them, next to plain maps" do
+    skill = Skill.decode(Fixtures.json!("skill"))
+    pdf = %Skill{id: "pdf", source: "anthropic"}
+    xlsx = %{type: "anthropic", skill_id: "xlsx", version: "latest"}
+
+    Req.Test.stub(__MODULE__, fn conn ->
+      {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+
+      assert Jason.decode!(raw_body)["container"] == %{
+               "id" => "container_1",
+               "skills" => [
+                 %{"type" => "custom", "skill_id" => "skill_01N2DPTyA5rX6fXvakHms93e"},
+                 %{"type" => "anthropic", "skill_id" => "pdf"},
+                 %{"type" => "anthropic", "skill_id" => "xlsx", "version" => "latest"}
+               ]
+             }
+
+      Req.Test.json(conn, Fixtures.json!("message"))
+    end)
+
+    params = %{
+      model: "claude-opus-5",
+      max_tokens: 1024,
+      container: %{id: "container_1", skills: [skill, pdf, xlsx]},
+      messages: [%{role: "user", content: "Make my expense report."}]
     }
 
     assert {:ok, _message} = Messages.create(client(), params)

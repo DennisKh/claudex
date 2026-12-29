@@ -468,20 +468,20 @@ Group the expenses by category, total each one, and save the report as
 expenses.xlsx in `$OUTPUT_DIR`, with one sheet per category.
 ```
 
-`name` is up to 64 lowercase letters, digits and hyphens, and can't contain "anthropic" or "claude". `description` is up to 1,024 characters. `Claudex.Skills.create/3` uploads the folder, and the skill's id goes in as `type: "custom"`:
+`name` is up to 64 lowercase letters, digits and hyphens, and can't contain "anthropic" or "claude". `description` is up to 1,024 characters. `Claudex.Skills.create/3` uploads the folder, and the skill it returns goes in the request:
 
 ```elixir
 {:ok, skill} = Claudex.Skills.create(client, "priv/skills/expense-report")
 
 params = %{
-  container: %{skills: [%{type: "custom", skill_id: skill.id, version: "latest"}]},
+  container: %{skills: [skill]},
   ...
 }
 ```
 
 A skill is visible to the whole workspace, and `Claudex.Skills` also lists, looks up and deletes them. The Skills API is GA: a client that still sends the pre-GA `skills-2025-10-02` beta gets an older response shape that `Claudex.Skills` doesn't read, as its docs describe.
 
-Uploading the folder again with `Claudex.Skills.create_version/3` makes a new version, which `version: "latest"` then runs. A request can pin an older one by its id, and `Claudex.Skills.delete_version/3` removes one, though never a skill's only version. An Anthropic skill is pinned by its date instead, such as `version: "20261105"`, which a reply's `container` reports once code has run in it, and a request refuses its version id:
+Uploading the folder again with `Claudex.Skills.create_version/3` makes a new version, which a request that pins none then runs, even when someone else in the workspace uploaded it. A request can pin an older one by its id, with a map in place of the skill, and `Claudex.Skills.delete_version/3` removes one, though never a skill's only version. An Anthropic skill is pinned by its date instead, such as `version: "20261105"`, which a reply's `container` reports once code has run in it, and a request refuses its version id:
 
 ```elixir
 {:ok, version} = Claudex.Skills.create_version(client, skill.id, "priv/skills/expense-report")
@@ -492,7 +492,7 @@ params = %{
 }
 ```
 
-`Claudex.ToolRunner` runs every turn in the same container, on the skill versions the first reply that listed them resolved `version: "latest"` to. A later run that goes on in that container passes the last turn's `container` back as `:container`, which carries both: a request that names the container by its id alone sends no skills, and its reply lists none, though their files stay mounted.
+`Claudex.ToolRunner` runs every turn in the same container, on the skill versions named by the first reply that listed them. A later run that goes on in that container passes the last turn's `container` back as `:container`, which carries both: a request that names the container by its id alone sends no skills, and its reply lists none, though their files stay mounted.
 
 ### Tools on an MCP server
 

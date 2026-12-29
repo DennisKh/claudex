@@ -1,10 +1,16 @@
 defmodule Claudex.Skill do
   @moduledoc """
   One Agent Skill, Anthropic's or one of your own, as `Claudex.Skills`
-  returns it.
+  returns it. A request takes it as it is, and runs its newest version:
 
-  A request names a skill by its `id`, as `type: "custom"` when `source` is
-  `"custom"` and `type: "anthropic"` when it is `"anthropic"`.
+      container: %{skills: [skill]}
+
+  A map in its place pins a version. Its `type` is the skill's `source`,
+  `"custom"` or `"anthropic"`, and `Claudex.Skill.Version` says what names a
+  version of each:
+
+      container: %{skills: [%{type: "custom", skill_id: skill.id, version: version.id}]}
+
   `latest_version_id` is the id of its newest version, and `display_name` is
   the skill's `name`, from its `SKILL.md` frontmatter or the folder holding
   it, unless the skill was created with a `:display_name`.
@@ -31,6 +37,16 @@ defmodule Claudex.Skill do
           created_at: DateTime.t() | nil,
           updated_at: DateTime.t() | nil
         }
+
+  @doc """
+  Builds the map the API expects in `container.skills`.
+
+  A plain map passes through unchanged. A skill's map names no version, so the
+  request runs its newest.
+  """
+  @spec to_param(t() | map()) :: map()
+  def to_param(%__MODULE__{} = skill), do: %{type: skill.source, skill_id: skill.id}
+  def to_param(%{} = skill), do: skill
 
   @doc false
   @spec decode(map()) :: t()
