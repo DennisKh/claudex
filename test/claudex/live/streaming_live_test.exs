@@ -242,7 +242,11 @@ defmodule Claudex.Live.StreamingTest do
     tools = [
       %{
         name: "revenue",
-        description: "Returns the revenue in dollars for a customer id such as C1, C2 or C3.",
+        description:
+          "Returns the revenue for a customer id such as C1, C2 or C3, as a JSON object of " <>
+            ~s(this schema: {"type": "object", "properties": {"revenue": ) <>
+            ~s({"type": "integer", "description": "whole dollars"}}, "required": ["revenue"]}, ) <>
+            ~s(for example {"revenue": 100}.),
         input_schema: %{
           type: "object",
           properties: %{id: %{type: "string"}},
@@ -265,7 +269,10 @@ defmodule Claudex.Live.StreamingTest do
     [call] = Message.tool_uses(first)
 
     history =
-      Message.append([question], [first, Message.tool_results([Claudex.Tool.result(call, "100")])])
+      Message.append([question], [
+        first,
+        Message.tool_results([Claudex.Tool.result(call, ~s({"revenue": 100}))])
+      ])
 
     events =
       client
