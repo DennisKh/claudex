@@ -5,9 +5,9 @@ defmodule Claudex.TestSupport.MessageStream do
 
   The event shapes follow `test/fixtures/message_stream.sse` and
   `test/fixtures/thinking_stream.sse`: `content` is empty in `message_start`,
-  the stop reason arrives in `message_delta`, and the arguments of a call,
-  client-side or server-side, arrive as JSON fragments that are only parseable
-  once joined.
+  the stop reason and its details arrive in `message_delta`, and the arguments
+  of a call, client-side or server-side, arrive as JSON fragments that are only
+  parseable once joined.
   """
 
   @doc "Streams `message` to the connection as `text/event-stream`."
@@ -24,6 +24,7 @@ defmodule Claudex.TestSupport.MessageStream do
   def sse(message) do
     {content, message} = Map.pop(message, "content")
     {stop_reason, message} = Map.pop(message, "stop_reason")
+    {stop_details, message} = Map.pop(message, "stop_details")
     usage = message["usage"] || %{"output_tokens" => 5}
 
     [event("message_start", %{"type" => "message_start", "message" => start(message)})] ++
@@ -31,7 +32,11 @@ defmodule Claudex.TestSupport.MessageStream do
       [
         event("message_delta", %{
           "type" => "message_delta",
-          "delta" => %{"stop_reason" => stop_reason, "stop_sequence" => nil},
+          "delta" => %{
+            "stop_reason" => stop_reason,
+            "stop_sequence" => nil,
+            "stop_details" => stop_details
+          },
           "usage" => usage
         }),
         event("message_stop", %{"type" => "message_stop"})
@@ -42,6 +47,7 @@ defmodule Claudex.TestSupport.MessageStream do
     message
     |> Map.put("content", [])
     |> Map.put("stop_reason", nil)
+    |> Map.put("stop_details", nil)
   end
 
   defp block({%{"type" => "text", "text" => text}, index}) do

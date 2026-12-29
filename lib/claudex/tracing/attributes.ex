@@ -149,6 +149,7 @@ defmodule Claudex.Tracing.Attributes do
     |> put_present("gen_ai.response.model", message.model)
     |> put_usage(message.usage)
     |> put_finish_reason(message.stop_reason)
+    |> put_refusal_category(message.stop_details)
     |> put_reply_content(message)
   end
 
@@ -215,6 +216,7 @@ defmodule Claudex.Tracing.Attributes do
     |> put_present("gen_ai.response.model", body["model"])
     |> put_usage(decode_usage(body["usage"]))
     |> put_finish_reason(body["stop_reason"])
+    |> put_refusal_category(body["stop_details"])
     |> put_content("gen_ai.output.messages", fn -> Messages.output(body["content"]) end)
     |> put_content("gen_ai.completion", fn -> Messages.chat_output(body["content"]) end)
   end
@@ -266,6 +268,11 @@ defmodule Claudex.Tracing.Attributes do
 
   defp put_finish_reason(attributes, reason),
     do: Map.put(attributes, "gen_ai.response.finish_reasons", [reason])
+
+  defp put_refusal_category(attributes, %{"category" => category}),
+    do: put_present(attributes, "anthropic.message.stop_details.category", category)
+
+  defp put_refusal_category(attributes, _stop_details), do: attributes
 
   defp put_time_to_first_chunk(attributes, nil, _started), do: attributes
 
