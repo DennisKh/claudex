@@ -5,6 +5,10 @@ defmodule Claudex.Stream.Connection do
   alias Claudex.Stream.{Accumulator, Event, SSE}
   alias Claudex.Tracing.Attributes
 
+  # A caller may stop reading at message_delta. The continuation of a programmatic
+  # tool call can arrive whole in message_start, with no message_delta.
+  @reply_events [Event.MessageDelta, Event.MessageStop]
+
   @doc """
   Returns a lazy stream of events for a streaming Messages request.
 
@@ -33,10 +37,10 @@ defmodule Claudex.Stream.Connection do
 
   defp record(event, :untraced), do: {[event], :untraced}
 
-  defp record(event, state) do
+  defp record(%module{} = event, state) do
     state = %{state | accumulator: Accumulator.add(state.accumulator, event)}
 
-    if match?(%Event.MessageStop{}, event), do: record_reply(state)
+    if module in @reply_events, do: record_reply(state)
 
     {[event], state}
   end

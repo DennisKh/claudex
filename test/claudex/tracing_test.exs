@@ -968,6 +968,38 @@ defmodule Claudex.TracingTest do
     assert recorded["gen_ai.response.finish_reasons"] == ["end_turn"]
   end
 
+  test "a stream the caller stops at message_delta still records the reply" do
+    Application.put_env(:claudex, :trace_content, true)
+    stream_reply(message())
+
+    client()
+    |> Messages.stream!(@params)
+    |> Enum.find(&match?(%Event.MessageDelta{}, &1))
+
+    [request] = named(collect_spans([]), "chat claude-haiku-4-5")
+    recorded = attributes(request)
+
+    assert recorded["gen_ai.response.finish_reasons"] == ["end_turn"]
+    assert recorded["gen_ai.usage.output_tokens"] == 6
+    assert recorded["gen_ai.completion"] =~ "42"
+  end
+
+  test "a streamed reply that arrives whole in message_start is recorded" do
+    Req.Test.stub(
+      __MODULE__,
+      &Plug.Conn.send_resp(&1, 200, Fixtures.sse!("programmatic_tool_call_stream"))
+    )
+
+    client() |> Messages.stream!(@params) |> Stream.run()
+
+    [request] = named(collect_spans([]), "chat claude-haiku-4-5")
+
+    assert %{
+             "gen_ai.response.id" => "msg_011Cfrsvb8CbwTN9SbPxpFeU",
+             "gen_ai.response.finish_reasons" => ["tool_use"]
+           } = attributes(request)
+  end
+
   test "a streamed refusal records its category" do
     details = %{"type" => "refusal", "category" => "cyber", "explanation" => nil}
 
