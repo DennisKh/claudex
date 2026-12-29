@@ -13,7 +13,19 @@ defmodule Claudex.Messages do
   request at a time.
   """
 
-  alias Claudex.{API, Client, ContentBlock, Error, MCP, Message, OutputFormat, Tool, Tracing}
+  alias Claudex.{
+    API,
+    Client,
+    ContentBlock,
+    Error,
+    MCP,
+    Message,
+    OutputFormat,
+    Skill,
+    Tool,
+    Tracing
+  }
+
   alias Claudex.Stream.{Connection, Forwarder, Handle}
 
   @required_params [:model, :messages, :max_tokens]
@@ -68,6 +80,9 @@ defmodule Claudex.Messages do
   `:output_config`'s `format` takes a struct module the same way, and Claude
   answers with JSON in that struct's shape — see `Claudex.OutputFormat`. A
   module whose types can't become a schema raises `Claudex.Tool.SchemaError`.
+
+  `:container`'s `skills` takes a `Claudex.Skill`, a plain map, or any mix of
+  the two.
 
   Every other key in `params` goes into the JSON request body verbatim.
 
@@ -275,10 +290,20 @@ defmodule Claudex.Messages do
     |> Map.new()
     |> normalize_tools()
     |> normalize_mcp_servers()
+    |> normalize_container()
     |> normalize_messages()
     |> normalize_system()
     |> normalize_format()
   end
+
+  @doc false
+  @spec normalize_container(map()) :: map()
+  def normalize_container(%{container: %{skills: skills} = container} = body)
+      when is_list(skills) do
+    %{body | container: %{container | skills: Enum.map(skills, &Skill.to_param/1)}}
+  end
+
+  def normalize_container(body), do: body
 
   defp build_body(params, required \\ @required_params) do
     with :ok <- validate_atom_keys(params),

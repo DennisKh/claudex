@@ -72,8 +72,8 @@ defmodule Claudex.ToolRunner do
   code execution keeps its files between turns and a tool called from code
   gets its answer in the run that called it. A `:container` in `params` that
   has no id gets that one. Once a reply lists the container's skills, every
-  later request sends the versions it resolved them to, so a skill on
-  `version: "latest"` stays on one version for the whole run, and a version
+  later request sends the versions it resolved them to, so a skill with no
+  version pinned stays on one version for the whole run, and a version
   deleted mid-run fails the request after.
 
   `stream!/3` hands you one turn at a time instead, so you can watch the
@@ -518,7 +518,7 @@ defmodule Claudex.ToolRunner do
   @spec stream!(Client.t(), map() | keyword()) :: Enumerable.t()
   @spec stream!(Client.t(), map() | keyword(), [loop_option()]) :: Enumerable.t()
   def stream!(%Client{} = client, params, opts \\ []) do
-    params = Map.new(params)
+    params = params |> Map.new() |> Messages.normalize_container()
     reject_compaction!(params)
     registry = Tool.registry(params[:tools])
     async = Tool.async_tool_names(params[:tools])

@@ -3,7 +3,7 @@ defmodule Claudex.ToolRunnerTest do
 
   import ExUnit.CaptureLog
 
-  alias Claudex.{Client, ContentBlock, Error, Message, ToolRunner}
+  alias Claudex.{Client, ContentBlock, Error, Message, Skill, ToolRunner}
   alias Claudex.Stream.{Event, Handle}
   alias Claudex.TestSupport.{Fixtures, MessageStream}
   alias Claudex.ToolRunner.Turn
@@ -1447,6 +1447,19 @@ defmodule Claudex.ToolRunnerTest do
     assert_received {:sent, first}
     refute Map.has_key?(first, "container")
     assert_received {:sent, %{"container" => "container_1"}}
+  end
+
+  test "a run halted before any reply names a container carries its skill structs as maps" do
+    respond_with([message([tool_use("add", %{"a" => 1, "b" => 2})], "tool_use")])
+
+    params = Map.put(@params, :container, %{skills: [%Skill{id: "skill_1", source: "custom"}]})
+    halt = fn _call -> {:halt, :awaiting_approval} end
+
+    assert {:ok, %Turn{stop: :awaiting_approval} = halted} =
+             ToolRunner.run(client(), params, before_call: halt)
+
+    skills = [%{type: "custom", skill_id: "skill_1"}]
+    assert halted.container == %{skills: skills}
   end
 
   test "a container given with skills and no id gains the reply's id and keeps its skills" do

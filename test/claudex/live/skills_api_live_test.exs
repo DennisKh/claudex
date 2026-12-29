@@ -62,7 +62,7 @@ defmodule Claudex.Live.SkillsAPITest do
       Messages.create(client, %{
         model: @model,
         max_tokens: 1024,
-        container: %{skills: [%{type: "custom", skill_id: skill.id, version: "latest"}]},
+        container: %{skills: [skill]},
         tools: [%{type: "code_execution_20250825", name: "code_execution"}],
         messages: [
           %{
