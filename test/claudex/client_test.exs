@@ -1,7 +1,7 @@
 defmodule Claudex.ClientTest do
   use ExUnit.Case, async: false
 
-  alias Claudex.Client
+  alias Claudex.{Client, Models, Page}
 
   test "new/1 uses the given api_key" do
     client = Client.new(api_key: "sk-ant-explicit")
@@ -66,6 +66,69 @@ defmodule Claudex.ClientTest do
 
     assert merged.req.options.connect_options[:timeout] == :timer.seconds(5)
     assert merged.req.options.connect_options[:transport_opts] == [inet6: true]
+  end
+
+  describe "a Finch pool in req_options" do
+    test "is the one a request runs in" do
+      pool = start_pool()
+      report(pool, [:finch, :request, :start])
+      port = serve_once(~s({"data": [], "has_more": false}))
+
+      assert {:ok, %Page{data: []}} = port |> local_client(finch: [name: pool]) |> Models.list()
+      assert_received {[:finch, :request, :start], ^pool}
+    end
+
+    test "is refused by Req next to connect_options of your own" do
+      options = [finch: [name: __MODULE__.Pool], connect_options: [protocols: [:http2]]]
+      client = Client.new(api_key: "sk-ant-test", req_options: options)
+
+      assert_raise ArgumentError, "cannot set both :finch and :connect_options", fn ->
+        Models.list(client)
+      end
+    end
+  end
+
+  defp start_pool do
+    pool = __MODULE__.Pool
+    start_supervised!({Finch, name: pool})
+    pool
+  end
+
+  defp local_client(port, req_options) do
+    Client.new(
+      api_key: "sk-ant-test",
+      max_retries: 0,
+      base_url: "http://localhost:#{port}",
+      req_options: req_options
+    )
+  end
+
+  defp report(pool, event) do
+    :telemetry.attach(pool, event, &__MODULE__.forward/4, self())
+    on_exit(fn -> :telemetry.detach(pool) end)
+  end
+
+  def forward(event, _measurements, metadata, test), do: send(test, {event, metadata.name})
+
+  defp serve_once(json) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false])
+    {:ok, port} = :inet.port(listener)
+
+    start_supervised!(
+      {Task,
+       fn ->
+         {:ok, socket} = :gen_tcp.accept(listener)
+         {:ok, _request} = :gen_tcp.recv(socket, 0)
+
+         :gen_tcp.send(socket, [
+           "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n",
+           "content-length: #{byte_size(json)}\r\n\r\n",
+           json
+         ])
+       end}
+    )
+
+    port
   end
 
   test "new/1 defaults base_url and max_retries" do

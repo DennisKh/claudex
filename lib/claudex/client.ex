@@ -85,13 +85,16 @@ defmodule Claudex.Client do
       not checked.
     * `:connect_timeout` - how long to wait for the TCP/TLS handshake, in
       milliseconds, defaults to 5 seconds — a slow or unreachable host
-      fails fast instead of hanging for the full `:receive_timeout`.
+      fails fast instead of hanging for the full `:receive_timeout`. It is
+      ignored when `:req_options` sets `:finch`, where a pool's own
+      `conn_opts: [transport_opts: [timeout: 1_000]]` sets it instead.
     * `:beta` - beta features to opt into, as a string or a list of them.
       They become one `anthropic-beta` header, which is all a beta parameter
       needs: it then passes through `Claudex.Messages.create/2` like any other.
     * `:req_options` - extra options merged into the underlying `Req.new/1`
-      call, for anything not covered above (a custom `:adapter` for tests,
-      a `:finch` pool, ...).
+      call, for anything not covered above, such as a custom `:adapter` for
+      tests. `finch: [size: 100]` changes the connection pool, and
+      `finch: [name: MyApp.Finch]` uses one your application starts.
 
   If you need an error tuple to be returned, use `build/1` instead.
   """
@@ -238,9 +241,16 @@ defmodule Claudex.Client do
 
     defaults
     |> Keyword.update!(:headers, &merge_headers(&1, extra_headers))
-    |> Keyword.update!(:connect_options, &Keyword.merge(&1, extra_connect_options))
+    |> merge_connect_options(extra_connect_options, req_options[:finch])
     |> Keyword.merge(req_options)
   end
+
+  # Req raises when it gets both :finch and :connect_options.
+  defp merge_connect_options(options, [], finch) when finch != nil,
+    do: Keyword.delete(options, :connect_options)
+
+  defp merge_connect_options(options, extra, _finch),
+    do: Keyword.update!(options, :connect_options, &Keyword.merge(&1, extra))
 
   defp merge_headers(defaults, extra) do
     extra_names = Enum.map(extra, fn {name, _value} -> String.downcase(name) end)
