@@ -3530,6 +3530,47 @@ defmodule Claudex.ToolRunnerTest do
       refute_received {:slow_finished, _ms}
     end
 
+    test "a cancel with only a wait left answers it, so the history can be sent again" do
+      ref = make_ref()
+
+      respond_with([
+        message([tool_use("add", %{"a" => 1, "b" => 2}), wait_call("toolu_w")], "tool_use")
+      ])
+
+      deny_and_cancel = fn _call ->
+        send(self(), {:claudex_cancel, ref})
+        {:deny, "no"}
+      end
+
+      assert {:ok, %Turn{stop: :cancelled} = turn} =
+               ToolRunner.run(client(), @async_params,
+                 before_call: deny_and_cancel,
+                 cancel_ref: ref
+               )
+
+      assert %{role: "user", content: [%{tool_use_id: "toolu_1"}, %{tool_use_id: "toolu_w"}]} =
+               List.last(turn.messages)
+    end
+
+    test "a cancel leaves a caller's own tool named wait unrun, like any other" do
+      ref = make_ref()
+
+      respond_with([
+        message([tool_use("add", %{"a" => 1, "b" => 2}), wait_call("toolu_w")], "tool_use")
+      ])
+
+      deny_and_cancel = fn %{name: name} ->
+        send(self(), {:asked, name})
+        send(self(), {:claudex_cancel, ref})
+        {:deny, "no"}
+      end
+
+      assert {:ok, %Turn{stop: :cancelled, tool_results: [%{tool_use_id: "toolu_1"}]}} =
+               ToolRunner.run(client(), @params, before_call: deny_and_cancel, cancel_ref: ref)
+
+      refute_received {:asked, "wait"}
+    end
+
     test "a cancel before the reply to a late result starts keeps that result and the container" do
       ref = make_ref()
       test_pid = self()

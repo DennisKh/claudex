@@ -11,6 +11,9 @@ defmodule Claudex.ToolRunner.Turn do
   is what the runner's `:tool_results` option takes. Every call that ran, or
   that a halt left waiting, is in `messages`.
 
+  When a call to an async tool finishes after Claude has ended its turn, its
+  result is in the next turn's `messages` and in no turn's `tool_results`.
+
   `messages` carries the whole conversation up to and including this turn, so
   you can stop consuming at any point and still have the complete history from
   the last turn you saw. A `:refusal`, `:truncated` or `:unknown` reply that
@@ -55,8 +58,9 @@ defmodule Claudex.ToolRunner.Turn do
       tool already running finish and starts no other: with calls left to run,
       the turn ends as a `:before_call` halt does, so `tool_results` holds what
       ran and resumes the rest. With none left, the results are in `messages`
-      as with `:max_turns`. A turn whose `messages` end with Claude's reply,
-      halted or cancelled, still has calls to answer.
+      as with `:max_turns`. A `wait` doesn't count as a call left to run. A
+      turn whose `messages` end with Claude's reply, halted or cancelled, still
+      has calls to answer.
     * any other atom - the one a `:before_call` halt named. `tool_results` holds
       what ran before it and `messages` ends with Claude's reply, so passing
       `messages` back to `Claudex.ToolRunner.run/3` with `tool_results: tool_results`

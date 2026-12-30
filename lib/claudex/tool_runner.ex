@@ -200,11 +200,15 @@ defmodule Claudex.ToolRunner do
   otherwise in `messages`. A stream stopped early stops the processes too, and
   its last turn can still list calls in `running`, which `end_calls/1` ends.
 
+  A stopped call's process is killed at once, so its tool gets no chance to
+  clean up. A program it started, with `System.cmd/3` for example, can keep
+  running after the call is reported stopped.
+
   Calls to async tools start once every call of their reply has been decided
   and its ordinary tools have run. A halt or a cancel before then starts none
   of them, and leaves them out of `tool_results`, so the resumed run asks
-  `:before_call` about them again and starts them. A `wait` that had nothing to
-  report is left out too, and the resumed run answers it.
+  `:before_call` about them again and starts them. A `wait` beside them that had
+  nothing to report is left out too, and the resumed run answers it.
 
   Once a call has been answered `running`, every later request with that
   history needs a model that has async tools, the async tool's own definition
@@ -307,6 +311,10 @@ defmodule Claudex.ToolRunner do
           tool_results: tool_results,
           before_call: &MyApp.Approvals.check/1
         )
+
+  In a run with async tools, the unanswered calls of a halted or cancelled turn
+  can include a `wait`. It never needs a decision: the runner doesn't ask
+  `:before_call` about it, and the resumed run answers it.
 
   `:tool_results` answers the calls at the end of the history. A call with a
   result in it is answered with that result and does not run again, and
@@ -1285,6 +1293,10 @@ defmodule Claudex.ToolRunner do
     end
   end
 
+  # The runner answers a wait itself, so a cancel doesn't leave one open.
+  defp run_unless_cancelled(%ToolUse{name: "wait"} = tool_use, %{waits: true}),
+    do: {:ok, {:wait, tool_use}}
+
   defp run_unless_cancelled(tool_use, config) do
     if take_cancel(config), do: {:halt, :cancelled}, else: run_tool(tool_use, config)
   end
@@ -1352,8 +1364,6 @@ defmodule Claudex.ToolRunner do
   end
 
   defp ignore(_event), do: :ok
-
-  defp run_tool(%ToolUse{name: "wait"} = tool_use, %{waits: true}), do: {:ok, {:wait, tool_use}}
 
   defp run_tool(%ToolUse{} = tool_use, config) do
     case decide(config.before_call, tool_use) do
