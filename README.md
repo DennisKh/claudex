@@ -43,6 +43,44 @@ Claudex.Message.text(message)
 
 A failed request returns `{:error, %Claudex.Error{}}` rather than raising — see `Claudex.Error` for the full set of error types.
 
+### Multi-turn conversations
+
+The API keeps nothing between requests, so each one carries the whole conversation. Add Claude's reply and the next question to the history, and send it again:
+
+```elixir
+alias Claudex.{Message, Messages}
+
+params = %{model: "claude-opus-5", max_tokens: 1024}
+
+history = [Message.user("I'm planning a weekend in Lisbon.")]
+{:ok, reply} = Messages.create(client, Map.put(params, :messages, history))
+
+history = Message.append(history, [reply, Message.user("Which city did I pick? Just the name.")])
+{:ok, reply} = Messages.create(client, Map.put(params, :messages, history))
+
+Message.text(reply)
+#=> "Lisbon."
+```
+
+Append the reply itself rather than its text, since it can hold blocks Claude needs back, such as its thinking. When Claude calls tools, the [tool runner](#tool-runner) keeps the history for you, and [Rebuilding a conversation from your own storage](#rebuilding-a-conversation-from-your-own-storage) covers a history kept in a database.
+
+`Claudex.Message.assistant/1` builds Claude's side from text, for a conversation you saved or wrote yourself:
+
+```elixir
+history = [
+  Message.user("I'm planning a weekend in Lisbon. Where should I stay?"),
+  Message.assistant("Alfama is the old town, with narrow streets and great views. Baixa is flatter and closer to the metro."),
+  Message.user("Which of the two is easier with a stroller? One short sentence.")
+]
+
+{:ok, reply} = Messages.create(client, Map.put(params, :messages, history))
+
+Message.text(reply)
+#=> "Baixa — it's flat and grid-planned, while Alfama is all steep cobbled lanes and staircases."
+```
+
+The history ends with the user message Claude answers. Models from Claude 4.6 on refuse one that ends with an assistant message.
+
 ### API parameters
 
 Claudex checks that `:model`, `:messages` and `:max_tokens` are there and
