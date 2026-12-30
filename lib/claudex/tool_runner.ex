@@ -125,8 +125,8 @@ defmodule Claudex.ToolRunner do
   An async tool is one whose calls Claude doesn't wait for. A slow call is
   answered straight away with a `running` result, and its real result follows
   in a later message, when the call finishes. Meanwhile Claude keeps working:
-  it can call other tools, tell the user what's happening, and answer the
-  user's next message. These are the API's
+  it can call other tools and tell the user what's happening. A message from
+  the user waits for the run to end. These are the API's
   [async tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/async-tools).
 
   They suit a tool whose calls take minutes, such as one that starts a job on
@@ -205,6 +205,14 @@ defmodule Claudex.ToolRunner do
   of them, and leaves them out of `tool_results`, so the resumed run asks
   `:before_call` about them again and starts them. A `wait` that had nothing to
   report is left out too, and the resumed run answers it.
+
+  Once a call has been answered `running`, every later request with that
+  history needs a model that has async tools, the async tool's own definition
+  and the `wait` tool, even after the call has ended. A run with the same
+  `:tools` declares `wait` itself. `Claudex.Messages.create/2` needs its entry
+  in `:tools`:
+
+      tools: [MyApp.Tools, %{type: "wait_20261101", name: "wait"}]
 
   A late result can arrive long after its call, beside other tools' output,
   and Claude sometimes takes text in that output for the result. A step that
