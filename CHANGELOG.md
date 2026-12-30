@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.13.0](https://github.com/DennisKh/claudex/compare/v0.12.1...v0.13.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **tool_runner:** a `:before_call` that returns `{:halt, :timeout}` now raises `ArgumentError`, since `:timeout` is a stop the runner reports itself. Use another atom, such as `:approval_timeout`.
+
+### Features
+
+* **skills:** accept a Claudex.Skill in container.skills ([#164](https://github.com/DennisKh/claudex/issues/164)) ([94eb361](https://github.com/DennisKh/claudex/commit/94eb3611c711be5457f55eb2c31817b1be91f334))
+* **tool_runner:** run async tools ([#157](https://github.com/DennisKh/claudex/issues/157)) ([cb6ccb9](https://github.com/DennisKh/claudex/commit/cb6ccb918a5b518d9e1e586d7792d8f153b63439))
+* **tool_runner:** send progress updates from async tools ([#159](https://github.com/DennisKh/claudex/issues/159)) ([606753a](https://github.com/DennisKh/claudex/commit/606753a4f496b8794839f952fc5ec2a7ec165907))
+* **tracing:** record the refusal category on request spans ([#161](https://github.com/DennisKh/claudex/issues/161)) ([cc3e59e](https://github.com/DennisKh/claudex/commit/cc3e59e7fe9804485eaa720d3cb20d1dbd617e58))
+
+
+### Bug Fixes
+
+* **client:** accept a Finch pool in req_options ([#165](https://github.com/DennisKh/claudex/issues/165)) ([26ab346](https://github.com/DennisKh/claudex/commit/26ab346acae9b8bc7703140294a3e4baca4c845c))
+* **streaming:** end a stream that goes silent for 5 minutes ([#166](https://github.com/DennisKh/claudex/issues/166)) ([9a32736](https://github.com/DennisKh/claudex/commit/9a327360ce5ab0eb0055aebe8d7945d9c67d49b9))
+* **tool_runner:** answer a wait when a cancel leaves nothing else to run ([#170](https://github.com/DennisKh/claudex/issues/170)) ([1dcd7fc](https://github.com/DennisKh/claudex/commit/1dcd7fc09c0435562e5731c3a12a8a93f66695f4))
+* **tool_runner:** stop async runs without extra turns, doomed calls or lost results ([#169](https://github.com/DennisKh/claudex/issues/169)) ([be71d65](https://github.com/DennisKh/claudex/commit/be71d65f39ce683f2454f2199a2ed6f57e5538c8))
+* **tracing:** record a streamed reply when the caller stops at message_delta ([#162](https://github.com/DennisKh/claudex/issues/162)) ([229ef8b](https://github.com/DennisKh/claudex/commit/229ef8b3b700fbd48acee857e99671b93b6cbedf))
+* **tracing:** record the model and input tokens of a stream stopped part-way ([#163](https://github.com/DennisKh/claudex/issues/163)) ([055cc33](https://github.com/DennisKh/claudex/commit/055cc33ff14e3e74a98611be3951b8ed775d7c93))
+
 ## [0.12.1](https://github.com/DennisKh/claudex/compare/v0.12.0...v0.12.1) (2026-12-06)
 
 
