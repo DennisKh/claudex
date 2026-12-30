@@ -42,10 +42,10 @@ defmodule Claudex.ToolRunner.Turn do
       has the reason as the API sent it.
     * `:timeout` - Claude ended its turn while calls to async tools were
       running, and none finished within the runner's `:async` option's
-      `:timeout`. This
-      last turn makes no request: its `message` is empty, with no usage, and
-      `messages` ends the calls. A run cancelled while it waits ends the same
-      way, with `:cancelled`.
+      `:timeout`. This last turn has no reply: its `message` is empty, with no
+      usage, and `messages` ends the calls. A run cancelled while it waits, or
+      before the reply to a late result starts, ends in such a turn too, with
+      `:cancelled`.
     * `:max_turns` - the runner's turn limit ran out. Whatever this turn
       produced is in `messages`, tool results included, so the conversation can
       be picked up again by passing that history back.

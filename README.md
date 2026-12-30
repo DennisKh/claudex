@@ -386,7 +386,7 @@ The conversation ends with the task, so `:before_call` fits a decision the user 
 
 ### Async tools
 
-An async tool is one whose calls Claude doesn't wait for. A slow call is answered straight away with a `running` result, and its real result follows in a later message, when the call finishes. Meanwhile Claude keeps working: it can call other tools, tell the user what's happening, and answer the user's next message.
+An async tool is one whose calls Claude doesn't wait for. A slow call is answered straight away with a `running` result, and its real result follows in a later message, when the call finishes. Meanwhile Claude keeps working: it can call other tools and tell the user what's happening.
 
 They suit a tool whose calls take minutes, such as one that starts a job on another system and waits for it to finish. With an ordinary tool, Claude gets nothing until the slow call returns, not even the results of quicker tools it called at the same time. A tool that returns in seconds is simpler left ordinary, since a result sent later costs another request.
 
@@ -401,7 +401,7 @@ def export_orders(customer_id), do: MyApp.Exports.run(customer_id)
 
 A call can report how far it has got with `Claudex.Tool.send_progress/1`, which Claude sees while the call keeps running.
 
-These are the API's [async tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/async-tools), on the models that have them. The runner declares the `wait` tool Claude calls while it has nothing else to do, answers it, and ends any call still running when a run stops, so the history of the run's last turn, with a halted turn's `tool_results`, can be sent again. "Async tools" in `Claudex.ToolRunner` has the details and the options.
+These are the API's [async tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/async-tools), on the models that have them. The runner declares the `wait` tool Claude calls while it has nothing else to do, answers it, and ends any call still running when a run stops, so the history of the run's last turn, with a halted turn's `tool_results`, can be sent again, with the same tools. "Async tools" in `Claudex.ToolRunner` has the details and the options.
 
 ### Tools the API runs
 

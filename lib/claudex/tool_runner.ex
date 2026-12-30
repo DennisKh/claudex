@@ -125,8 +125,8 @@ defmodule Claudex.ToolRunner do
   An async tool is one whose calls Claude doesn't wait for. A slow call is
   answered straight away with a `running` result, and its real result follows
   in a later message, when the call finishes. Meanwhile Claude keeps working:
-  it can call other tools, tell the user what's happening, and answer the
-  user's next message. These are the API's
+  it can call other tools and tell the user what's happening. A message from
+  the user waits for the run to end. These are the API's
   [async tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/async-tools).
 
   They suit a tool whose calls take minutes, such as one that starts a job on
@@ -200,6 +200,20 @@ defmodule Claudex.ToolRunner do
   otherwise in `messages`. A stream stopped early stops the processes too, and
   its last turn can still list calls in `running`, which `end_calls/1` ends.
 
+  Calls to async tools start once every call of their reply has been decided
+  and its ordinary tools have run. A halt or a cancel before then starts none
+  of them, and leaves them out of `tool_results`, so the resumed run asks
+  `:before_call` about them again and starts them. A `wait` that had nothing to
+  report is left out too, and the resumed run answers it.
+
+  Once a call has been answered `running`, every later request with that
+  history needs a model that has async tools, the async tool's own definition
+  and the `wait` tool, even after the call has ended. A run with the same
+  `:tools` declares `wait` itself. `Claudex.Messages.create/2` needs its entry
+  in `:tools`:
+
+      tools: [MyApp.Tools, %{type: "wait_20261101", name: "wait"}]
+
   A late result can arrive long after its call, beside other tools' output,
   and Claude sometimes takes text in that output for the result. A step that
   needs an approval checks for it in the tool's own code, as
@@ -211,8 +225,8 @@ defmodule Claudex.ToolRunner do
     * `:max_turns` - how many turns the conversation may take before giving
       up, defaulting to #{@default_max_turns}. Tool rounds and resumed pauses
       both count, and so does the resumed turn of a run given `:tool_results`,
-      though it makes no request. A turn whose request only delivers progress
-      from async tools doesn't count. The last turn then carries
+      though it makes no request. A request made only because progress from an
+      async tool ended a wait doesn't count. The last turn then carries
       `stop: :max_turns`.
     * `:before_call` - a function run on each `Claudex.ContentBlock.ToolUse`
       before the tool does, returning `:ok`, `{:deny, reason}` or
@@ -266,9 +280,10 @@ defmodule Claudex.ToolRunner do
   tool is never called, so nothing it would have done happens.
 
   `{:halt, stop}` ends the run instead, with `stop` as the turn's `stop`, an
-  atom of your own. The tool is not called, nor is any call after it, and the
-  results of the ones before it are in `tool_results`, along with the answer
-  to any call whose input didn't parse. They stay off
+  atom of your own. The tool is not called, nor is any call after it, nor a
+  call to an async tool before it. The results of the other calls before it
+  are in `tool_results`, along with the answer to any call whose input didn't
+  parse. They stay off
   `messages`, which ends with Claude's reply, because the API answers every
   call of a reply in one message and a partial one cannot be sent. That is how
   an approval outlives the process holding the run:
@@ -296,7 +311,9 @@ defmodule Claudex.ToolRunner do
   `:tool_results` answers the calls at the end of the history. A call with a
   result in it is answered with that result and does not run again, and
   `:before_call` is not asked about it. Every other call goes through
-  `:before_call` and runs as usual, so a run can halt again, and its
+  `:before_call` and runs as usual, including a call to an async tool approved
+  before the halt, so an approval has to hold until its call has a result. A
+  run can halt again, and its
   `tool_results` then hold every call answered so far. It raises
   `ArgumentError` for a history that does not end in tool calls, or for a
   result whose call is not in that reply.
@@ -508,7 +525,7 @@ defmodule Claudex.ToolRunner do
   `stop: :cancelled`, as `Claudex.ToolRunner.Turn` describes. One that
   arrives after a turn was handed over ends the stream on that turn as it was,
   or, when that turn left calls to async tools running, with one more turn
-  that makes no request and ends them.
+  that has an empty `message` and ends them.
   Either way no request follows. A cancel before the first reply has started
   raises, unless the run resumes with `:tool_results`, whose first turn needs
   no reply.
@@ -660,9 +677,10 @@ defmodule Claudex.ToolRunner do
   written stops part-way and the tool calls it had got as far as asking for
   are not run. A tool already running is not interrupted, and the calls after
   it don't start. Either way the turn arrives with `stop: :cancelled`, as
-  `stream!/3` yields it, and then `:cancelled`. A cancel that lands before the reply's first event sends only
-  `:cancelled`, and one that lands after the last turn finished leaves that
-  turn's `stop` as it was.
+  `stream!/3` yields it, and then `:cancelled`. A cancel that lands before the
+  reply's first event sends only `:cancelled`, unless the turn before it left
+  calls to async tools running: a turn that ends them then comes first. One
+  that lands after the last turn finished leaves that turn's `stop` as it was.
   """
   @spec stream_to(Client.t(), map() | keyword()) :: {:ok, Handle.t()}
   @spec stream_to(Client.t(), map() | keyword(), [stream_to_option()]) :: {:ok, Handle.t()}
@@ -825,15 +843,14 @@ defmodule Claudex.ToolRunner do
          ) do
       {:results, late, running} ->
         config = if progress_only?(late), do: progress_round(config), else: config
-        state = {Async.place(turn.messages, late), turn.index + 1, running}
-        config |> take_turn(state) |> continue(config, turn.index + 1)
+        send_late(config, Async.place(turn.messages, late), turn.index + 1, running)
 
       {:timeout, running} ->
-        {closing(turn.messages, turn.index + 1, :timeout, running), {config, :done}}
+        close(config, turn.messages, turn.index + 1, :timeout, running)
 
       {:cancelled, running} ->
         take_cancel(config)
-        {closing(turn.messages, turn.index + 1, :cancelled, running), {config, :done}}
+        close(config, turn.messages, turn.index + 1, :cancelled, running)
     end
   end
 
@@ -841,6 +858,15 @@ defmodule Claudex.ToolRunner do
     if index > 1 and take_cancel(config),
       do: cancelled_after(config, index, history, running),
       else: config |> take_turn(state) |> continue(config, index)
+  end
+
+  # No turn has been handed over with these late results in it, so a cancel
+  # before the reply needs a closing turn even when no call is left running.
+  defp send_late(config, history, index, running) do
+    case take_turn(config, {history, index, running}) do
+      {:cancelled, history, running} -> close(config, history, index, :cancelled, running)
+      taken -> continue(taken, config, index)
+    end
   end
 
   defp continue({:cancelled, history, running}, config, index),
@@ -859,18 +885,20 @@ defmodule Claudex.ToolRunner do
     do: {{:cancelled, index - 1}, {config, :done}}
 
   defp cancelled_after(config, index, history, running),
-    do: {closing(history, index, :cancelled, running), {config, :done}}
+    do: close(config, history, index, :cancelled, running)
 
   # A turn of its own, since handing the waiting turn over again would count
   # its usage twice.
-  defp closing(messages, index, stop, running) do
-    %Turn{
+  defp close(config, messages, index, stop, running) do
+    turn = %Turn{
       message: rebuild([]),
       index: index,
       stop: stop,
-      messages: end_running(messages, running),
-      running: []
+      container: config.params[:container],
+      messages: end_running(messages, running)
     }
+
+    {turn, {config, :done}}
   end
 
   defp take_turn(config, {:resume, history, results}) do
@@ -1082,15 +1110,21 @@ defmodule Claudex.ToolRunner do
   defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
   # Async calls start once every call of the reply has been decided, so a
-  # `:before_call` that raises leaves none of them running.
+  # `:before_call` that raises leaves none of them running, and a halt or a
+  # cancel starts none only to stop it.
   defp answer(config, turn, answered, running, carried \\ []) do
-    case run_tools(turn.tool_uses, answered, config) do
-      {:ok, outcomes} ->
-        answered_turn(config, turn, start_pending(outcomes, config), running, carried)
-
-      {:halted, stop, outcomes} ->
-        halted_turn(config, turn, stop, start_pending(outcomes, config), running, carried)
+    with {:ok, outcomes} <- run_tools(turn.tool_uses, answered, config),
+         {:ok, outcomes} <- start_unless_cancelled(outcomes, config) do
+      answered_turn(config, turn, outcomes, running, carried)
+    else
+      {:halted, stop, outcomes} -> halted_turn(turn, stop, outcomes, running, carried)
     end
+  end
+
+  defp start_unless_cancelled(outcomes, config) do
+    if Enum.any?(outcomes, &match?({:pending, _, _}, &1)) and take_cancel(config),
+      do: {:halted, :cancelled, outcomes},
+      else: {:ok, start_pending(outcomes, config)}
   end
 
   defp start_pending(outcomes, config) do
@@ -1109,7 +1143,7 @@ defmodule Claudex.ToolRunner do
     wait =
       Enum.find_value(outcomes, fn outcome -> match?({:wait, _}, outcome) && elem(outcome, 1) end)
 
-    {late, running, seconds, cancelled} =
+    {late, running, seconds, ended} =
       if not out_of_turns?(config, turn.index) and holdable?(outcomes, turn.message, running),
         do: hold(config, turn, wait, running),
         else: answer_now(turn, running)
@@ -1120,7 +1154,8 @@ defmodule Claudex.ToolRunner do
       Enum.map(outcomes, fn
         {:result, result} -> result
         {:started, {tool_use, _call}} -> Map.fetch!(first, tool_use.id)
-        {:wait, tool_use} -> Async.wait_answer(tool_use, late ++ cancelled, running, seconds)
+        {:wait, tool_use} when ended == :cancelled -> Async.wait_ended(tool_use)
+        {:wait, tool_use} -> Async.wait_answer(tool_use, late, running, seconds)
       end)
 
     sent = results ++ carried ++ late
@@ -1132,8 +1167,8 @@ defmodule Claudex.ToolRunner do
     }
 
     cond do
-      cancelled != [] -> finish(%{turn | stop: :cancelled}, running)
-      progress_only?(late) -> progress_round(config, turn, running)
+      ended == :cancelled -> finish(%{turn | stop: :cancelled}, running)
+      ended == :news and progress_only?(late) -> progress_round(config, turn, running)
       true -> advance(config, turn, running)
     end
   end
@@ -1158,9 +1193,11 @@ defmodule Claudex.ToolRunner do
   defp answer_now(turn, running) do
     {late, running} = Async.collect(running, Async.sendable(turn.messages, running))
 
-    {late, running, 0, []}
+    {late, running, 0, :not_held}
   end
 
+  # Says how the hold ended, since only progress that ended a wait makes a
+  # request Claude didn't ask for.
   defp hold(config, turn, wait, running) do
     started_at = System.monotonic_time(:millisecond)
     timeout = Async.hold_timeout(wait, config.max_wait_seconds)
@@ -1169,36 +1206,30 @@ defmodule Claudex.ToolRunner do
 
     case Async.await(running, timeout, config.cancel_ref, sendable, config.progress_interval) do
       {:results, late, running} ->
-        {late, running, held.(), []}
+        {late, running, held.(), :news}
 
       {:timeout, running} ->
         {late, running} = Async.collect(running, sendable)
-        {late, running, held.(), []}
+        {late, running, held.(), :ran_out}
 
       {:cancelled, running} ->
         take_cancel(config)
-        {[], running, 0, [:cancelled]}
+        {[], running, 0, :cancelled}
     end
   end
 
-  # The calls this reply started get their grace period even so, and those
-  # that finish in it are answered as they would have been.
-  defp halted_turn(config, turn, stop, outcomes, running, carried) do
+  # Calls to async tools not started yet are left for a resumed run, and so is
+  # a wait with nothing to report, which may be waiting for one of them.
+  defp halted_turn(turn, stop, outcomes, running, carried) do
     {late, left} = Async.ready(running)
     stopped = late ++ Async.end_calls(left)
-    {first, unfinished} = Async.settle(started(outcomes), config.grace_period)
-    ended = Map.new(Async.end_calls(unfinished), &{&1.tool_use_id, &1})
 
     results =
-      Enum.map(outcomes, fn
-        {:result, result} ->
-          result
-
-        {:started, {tool_use, _call}} ->
-          Map.get_lazy(ended, tool_use.id, fn -> Map.fetch!(first, tool_use.id) end)
-
-        {:wait, tool_use} ->
-          Async.wait_answer(tool_use, stopped, %{}, 0)
+      Enum.flat_map(outcomes, fn
+        {:result, result} -> [result]
+        {:pending, _tool_use, _build_result} -> []
+        {:wait, _tool_use} when stopped == [] -> []
+        {:wait, tool_use} -> [Async.wait_answer(tool_use, stopped, %{}, 0)]
       end)
 
     {%{turn | stop: stop, tool_results: results ++ carried ++ stopped, running: []}, :done}
@@ -1270,8 +1301,8 @@ defmodule Claudex.ToolRunner do
     end
   end
 
-  # A request that only delivers progress isn't Claude asking for more, so the
-  # turn it makes doesn't count toward :max_turns.
+  # Progress that ends a wait of the runner's isn't Claude asking for more, so
+  # the turn its request makes doesn't count toward :max_turns.
   defp progress_round(config, %Turn{index: index, messages: messages} = turn, running) do
     if take_cancel(config),
       do: finish(%{turn | stop: :cancelled}, running),

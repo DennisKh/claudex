@@ -218,14 +218,17 @@ defmodule Claudex.ToolRunner.Async do
   result came with it, and whether a call is still running.
   """
   @spec wait_answer(ToolUse.t(), [term()], running(), non_neg_integer()) :: map()
-  def wait_answer(tool_use, [_late | _rest], _running, _seconds),
-    do: Tool.result(tool_use, "A result arrived.")
+  def wait_answer(tool_use, [_late | _rest], _running, _seconds), do: wait_ended(tool_use)
 
   def wait_answer(tool_use, [], running, _seconds) when map_size(running) == 0,
     do: Tool.result(tool_use, "No call is running.")
 
   def wait_answer(tool_use, [], _running, seconds),
     do: Tool.result(tool_use, "No news. The wait ended after #{seconds} seconds.")
+
+  @doc "The answer to a `wait` that a call's result, or the run ending the call, ended."
+  @spec wait_ended(ToolUse.t()) :: map()
+  def wait_ended(tool_use), do: Tool.result(tool_use, "A result arrived.")
 
   @doc """
   How long a `wait` call may be held, in milliseconds: the shorter of the
