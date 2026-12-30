@@ -1029,7 +1029,9 @@ In CI they are a separate, manually triggered workflow (**Actions → Live evals
 
 ### Releases
 
-`.github/workflows/release-please.yml` keeps a release pull request open, built from the [conventional commits](https://www.conventionalcommits.org/) on `main`. Merging it bumps the version in `mix.exs`, writes `CHANGELOG.md`, and tags the release. Publishing to Hex is a separate `mix hex.publish` from a tagged commit.
+`.github/workflows/release-please.yml` keeps a release pull request open, built from the [conventional commits](https://www.conventionalcommits.org/) on `main`. Merging it bumps the version in `mix.exs`, writes `CHANGELOG.md`, tags the release, and publishes the package and its docs to Hex.
+
+The "Publish docs" workflow, started by hand from the Actions tab, updates the docs of the released version after a change to the README alone. It stops if `lib` has changed since that version's tag.
 
 ### Fixtures
 

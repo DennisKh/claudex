@@ -1,0 +1,46 @@
+name: Publish docs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish docs to HexDocs
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28.5"
+          elixir-version: "1.19.5"
+
+      - run: mix deps.get
+
+      # Compile in its own step: a cold checkout prints build progress on
+      # stdout, which the check below would otherwise read as the version.
+      - run: mix compile
+
+      # The docs replace those of the released version, so they can't describe
+      # code that isn't in it.
+      - name: Check lib matches the released version
+        run: |
+          version=$(mix run --no-start --no-compile -e 'IO.puts(Mix.Project.config()[:version])' | tail -n1)
+          if ! git diff --stat --exit-code "v$version" HEAD -- lib; then
+            echo "lib has changed since v$version, so its docs go out with the next release"
+            exit 1
+          fi
+
+      # Hex exits 0 even when the upload fails, so look for its success message.
+      - name: Publish docs
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: |
+          mix hex.publish docs --yes 2>&1 | tee publish.log
+          grep -q "Docs will soon be available" publish.log
