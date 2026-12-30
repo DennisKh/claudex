@@ -2962,6 +2962,59 @@ defmodule Claudex.ToolRunnerTest do
       assert sent > 3
     end
 
+    test "a request that also answers an ordinary tool counts toward max_turns beside progress" do
+      assert turns_with_steady_progress(tool_use("add", %{"a" => 1, "b" => 2}, "toolu_2")) == 4
+    end
+
+    test "a wait that runs out counts toward max_turns, though progress goes with its answer" do
+      assert turns_with_steady_progress(wait_call("toolu_2", %{"timeout_seconds" => 0})) == 4
+    end
+
+    test "on the last allowed turn, waiting progress doesn't buy another request" do
+      respond_with([
+        message([reporting(["a", "b", "c"], 0, 1_000)], "tool_use"),
+        message([wait_call("toolu_2")], "tool_use"),
+        message([text("unreached")], "end_turn")
+      ])
+
+      slow_consumer = fn turn ->
+        Process.sleep(50)
+        turn
+      end
+
+      turns =
+        client()
+        |> ToolRunner.stream!(@async_params, async: [grace_period: 0], max_turns: 2)
+        |> Enum.map(slow_consumer)
+
+      assert [%Turn{index: 1}, %Turn{index: 2, stop: :max_turns}] = turns
+    end
+
+    defp turns_with_steady_progress(call) do
+      first = message([reporting(List.duplicate("line", 200), 5, 0)], "tool_use")
+      respond_with([first | List.duplicate(message([call], "tool_use"), 30)])
+
+      slow_gate = fn _call ->
+        Process.sleep(20)
+        :ok
+      end
+
+      turns =
+        client()
+        |> ToolRunner.stream!(@async_params,
+          async: [grace_period: 20],
+          before_call: slow_gate,
+          max_turns: 4
+        )
+        |> Enum.map(fn turn ->
+          Process.sleep(20)
+          turn
+        end)
+
+      assert List.last(turns).stop == :max_turns
+      length(turns)
+    end
+
     test "progress from several calls ends a wait at most once per interval" do
       test_pid = self()
 
@@ -3378,6 +3431,8 @@ defmodule Claudex.ToolRunnerTest do
                  %{tool_use_id: "toolu_1", status: "failed"}
                ]
              } = List.last(turn.messages)
+
+      assert [%{tool_use_id: "toolu_2", content: "A result arrived."}] = turn.tool_results
     end
 
     test "a cancel between turns closes the run with a turn of its own, its calls ended" do
@@ -3406,21 +3461,110 @@ defmodule Claudex.ToolRunnerTest do
       assert %{content: [%{tool_use_id: "toolu_1", status: "failed"}]} = List.last(last.messages)
     end
 
-    test "a halt gives the calls its reply started their grace period" do
+    test "a halt leaves the async calls before it unstarted, and the resumed run starts them" do
       respond_with([
         message(
-          [tool_use("slow", %{"ms" => 20}), tool_use("add", %{"a" => 1, "b" => 2}, "toolu_2")],
+          [
+            tool_use("slow", %{"ms" => 0}),
+            wait_call("toolu_w"),
+            tool_use("add", %{"a" => 1, "b" => 2}, "toolu_2")
+          ],
           "tool_use"
         )
       ])
 
-      assert {:ok, %Turn{stop: :awaiting_approval} = halted} =
+      assert {:ok, %Turn{stop: :awaiting_approval, tool_results: []} = halted} =
                ToolRunner.run(client(), @async_params,
                  async: [grace_period: 1_000],
                  before_call: halt_after(1)
                )
 
-      assert [%{tool_use_id: "toolu_1", content: "done in 20 ms"}] = halted.tool_results
+      refute_received {:slow_finished, _ms}
+
+      respond_with([message([text("Done.")], "end_turn")])
+
+      assert {:ok, %Turn{stop: :completed}} =
+               ToolRunner.run(client(), %{@async_params | messages: halted.messages},
+                 tool_results: halted.tool_results,
+                 async: [grace_period: 1_000]
+               )
+
+      assert_received {:sent, _first}
+      assert_received {:sent, resumed}
+
+      assert [
+               %{"tool_use_id" => "toolu_1", "content" => "done in 0 ms"},
+               %{"tool_use_id" => "toolu_w"},
+               %{"tool_use_id" => "toolu_2", "content" => "3"}
+             ] = last_content(resumed)
+    end
+
+    test "a cancel while a reply's last call is decided starts none of its async calls" do
+      ref = make_ref()
+
+      respond_with([
+        message(
+          [tool_use("slow", %{"ms" => 0}), tool_use("add", %{"a" => 1, "b" => 2}, "toolu_2")],
+          "tool_use"
+        )
+      ])
+
+      deny_and_cancel = fn
+        %{name: "add"} ->
+          send(self(), {:claudex_cancel, ref})
+          {:deny, "no"}
+
+        _call ->
+          :ok
+      end
+
+      assert {:ok, %Turn{stop: :cancelled} = turn} =
+               ToolRunner.run(client(), @async_params,
+                 async: [grace_period: 1_000],
+                 before_call: deny_and_cancel,
+                 cancel_ref: ref
+               )
+
+      assert [%{tool_use_id: "toolu_2", content: "no"}] = turn.tool_results
+      assert %{role: "assistant"} = List.last(turn.messages)
+      refute_received {:slow_finished, _ms}
+    end
+
+    test "a cancel before the reply to a late result starts keeps that result and the container" do
+      ref = make_ref()
+      test_pid = self()
+
+      replies = [
+        "tool_use"
+        |> then(&message([tool_use("slow", %{"ms" => 50})], &1))
+        |> Map.put("container", %{"id" => "container_1", "expires_at" => "2027-01-01T00:00:00Z"}),
+        message([text("It's running.")], "end_turn")
+      ]
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+        asked = Enum.count(Jason.decode!(raw_body)["messages"], &(&1["role"] == "assistant"))
+
+        case Enum.at(replies, asked) do
+          nil ->
+            send(test_pid, {:claudex_cancel, ref})
+
+            conn
+            |> Plug.Conn.put_resp_content_type("text/event-stream")
+            |> Plug.Conn.send_resp(200, "")
+
+          reply ->
+            MessageStream.respond(conn, reply)
+        end
+      end)
+
+      assert {:ok, %Turn{index: 3, stop: :cancelled, running: []} = turn} =
+               ToolRunner.run(client(), @async_params, async: [grace_period: 10], cancel_ref: ref)
+
+      assert %{content: [%{tool_use_id: "toolu_1", content: "done in 50 ms"}]} =
+               List.last(turn.messages)
+
+      assert turn.container == "container_1"
     end
 
     test "a call that finished before the run stopped keeps its real result" do
